@@ -13,7 +13,13 @@
     "dist:appimage": "electron-builder --linux AppImage"
   },
   "dependencies": {
-    "chokidar": "^3.6.0"
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/language": "^6.12.4",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.13",
+    "chokidar": "^3.6.0",
+    "prettier": "^3.9.9"
   },
   "devDependencies": {
     "electron": "^44.4.5",
@@ -36,7 +42,6 @@
       "package.json"
     ],
     "linux": {
-      
       "target": [
         "AppImage"
       ],

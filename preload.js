@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   addWorkspace: () => ipcRenderer.invoke('add-workspace'),
   removeWorkspace: (path) => ipcRenderer.invoke('remove-workspace', path),
   getIndexSize: () => ipcRenderer.invoke('get-index-size'),
+  searchFileContents: (opts) => ipcRenderer.invoke('search-file-contents', opts),
 
   // Index status push
   onIndexUpdated: (cb) => {

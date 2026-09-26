@@ -16,6 +16,14 @@ const TOOLBAR_HEIGHT = 52;
 const DEEPSEEK_URL = 'https://chat.deepseek.com';
 const GEMINI_URL = 'https://gemini.google.com/app';
 
+// Use a standard Chrome User-Agent to avoid DeepSeek's bot detection
+const chromeVersion = process.versions.chrome;
+const standardUA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+app.userAgentFallback = standardUA;
+
+// Remove the automation flag that marks this as a controlled browser
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+
 try {
   require('electron-reloader')(module);
 } catch {}
@@ -25,6 +33,23 @@ let chatView = null;
 let chatVisible = true;
 const chatViews = new Map();   // service -> WebContentsView
 const CHAT_URLS = { deepseek: DEEPSEEK_URL, gemini: GEMINI_URL };
+
+// ---------- Single-instance lock ----------
+// A second copy of the app would try to open the same persist:deepseek and
+// persist:gemini partitions, hitting the IndexedDB LOCK and logging the user
+// out of the chat services. Refuse to start a second copy; instead focus the
+// window that's already running.
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+  return;               // top-level return is valid in CommonJS
+}
+
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+});
 
 // ---------- Settings Persistence ----------
 
@@ -68,6 +93,19 @@ function createChatView(service) {
   });
   
   view.webContents.loadURL(CHAT_URLS[service]);
+
+  // SPAs (DeepSeek, Gemini) finalize their layout a tick or two after
+  // did-finish-load. Re-apply bounds at 0 / 120 / 400 ms to cover that.
+  view.webContents.on('did-finish-load', () => {
+    layoutChatViews();
+    setTimeout(layoutChatViews, 120);
+    setTimeout(layoutChatViews, 400);
+  });
+
+  // Also covers the very-first-paint case where the bounds set at attach
+  // time were applied to a not-yet-laid-out document.
+  view.webContents.on('did-frame-finish-load', () => layoutChatViews());
+
   return view;
 }
 
@@ -91,25 +129,45 @@ function getOrCreateChatView(service) {
   return view;
 }
 
-function layoutChatViews() {
+function layoutChatViews({ nudge = false } = {}) {
   if (!mainWindow) return;
+
   const { width, height } = mainWindow.getContentBounds();
   const activeBounds = chatVisible
-    ? { x: 0, y: TOOLBAR_HEIGHT, width: Math.max(0, width), height: Math.max(0, height - TOOLBAR_HEIGHT) }
+    ? {
+        x: 0,
+        y: TOOLBAR_HEIGHT,
+        width: Math.max(0, width),
+        height: Math.max(0, height - TOOLBAR_HEIGHT),
+      }
     : { x: 0, y: 0, width: 0, height: 0 };
 
   for (const [service, view] of chatViews) {
     if (view.webContents.isDestroyed()) continue;
+
     if (service === settings.activeService) {
       view.setBounds(activeBounds);
+
+      if (nudge && activeBounds.width > 2 && activeBounds.height > 2) {
+        // A 1px change forces the embedded renderer to recompute layout.
+        // Revert on the next frame.
+        view.setBounds({
+          ...activeBounds,
+          width: activeBounds.width + 1,
+          height: activeBounds.height + 1,
+        });
+        setTimeout(() => {
+          if (!view.webContents.isDestroyed()) view.setBounds(activeBounds);
+        }, 16);
+      }
     } else {
       view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     }
   }
 }
 
-function updateViewBounds() { 
-  layoutChatViews(); 
+function updateViewBounds() {
+  layoutChatViews({ nudge: true });
 }
 
 function setChatViewVisible(visible) { 
@@ -146,7 +204,7 @@ function createWindow() {
     height: 860,
     minWidth: 800,
     minHeight: 600,
-    title: 'freeAI',
+    title: 'Aide',
     backgroundColor: '#1c1c1e',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -173,7 +231,7 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
     // Delay slightly to ensure window DPI scaling has stabilized
-    setTimeout(updateViewBounds, 50);
+    [0, 40, 150, 400, 800].forEach((ms) => setTimeout(updateViewBounds, ms));
   });
 
   mainWindow.on('closed', () => {
@@ -202,6 +260,15 @@ function initIndexer() {
 }
 
 // ---------- IPC: File Search & Prompt Item ----------
+
+ipcMain.handle('read-file', async (_, filePath) => {
+  return await fs.readFile(filePath, 'utf-8');
+});
+
+ipcMain.handle('save-file', async (_, { filePath, content }) => {
+  await fs.writeFile(filePath, content, 'utf-8');
+  return true;
+});
 
 ipcMain.handle('search-files', (event, query) => {
   try {
@@ -234,6 +301,72 @@ ipcMain.handle('search-files', (event, query) => {
   }
 });
 
+ipcMain.handle('search-file-contents', async (_e, opts = {}) => {
+  const {
+    query = '',
+    caseSensitive = false,
+    regex = false,
+    wholeWord = false,
+  } = opts || {};
+
+  const trimmed = String(query);
+  if (!trimmed) return { ok: true, results: [], engine: 'js', truncated: false };
+
+  let pattern;
+  try {
+    if (regex) {
+      pattern = new RegExp(trimmed, caseSensitive ? 'g' : 'gi');
+    } else {
+      let esc = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (wholeWord) esc = `\\b${esc}\\b`;
+      pattern = new RegExp(esc, caseSensitive ? 'g' : 'gi');
+    }
+  } catch (err) {
+    return { ok: false, error: 'Invalid pattern: ' + err.message };
+  }
+
+  const MAX_RESULTS   = 200;
+  const MAX_FILE_SIZE = 2 * 1024 * 1024; // skip >2MB files
+
+  const results = [];
+  const files = (fileIndexer.index || []).filter((f) => f.isText);
+
+  for (const file of files) {
+    if (results.length >= MAX_RESULTS) break;
+    try {
+      const stat = await fs.promises.stat(file.path);
+      if (stat.size > MAX_FILE_SIZE) continue;
+
+      const content = await fs.promises.readFile(file.path, 'utf-8');
+      const lines = content.split(/\r?\n/);
+
+      for (let i = 0; i < lines.length; i++) {
+        pattern.lastIndex = 0;
+        const m = pattern.exec(lines[i]);
+        if (m) {
+          results.push({
+            path: file.path,
+            relPath: file.relPath,
+            line: i + 1,
+            column: m.index + 1,
+            text: lines[i].slice(0, 400),
+          });
+          if (results.length >= MAX_RESULTS) break;
+        }
+      }
+    } catch {
+      // unreadable / binary — skip
+    }
+  }
+
+  return {
+    ok: true,
+    results,
+    engine: 'js',
+    truncated: results.length >= MAX_RESULTS,
+  };
+});
+
 ipcMain.handle('get-file-content', async (event, filePath) => {
   try {
     const abs = path.resolve(filePath);
@@ -260,7 +393,7 @@ ipcMain.handle('set-chat-mode', async (event, mode) => {
   }
 
   try {
-    const result = await wc.executeJavaScript(`
+    const result = await view.webContents.executeJavaScript(`
       (async () => {
         const host = window.location.hostname;
         const targetMode = ${JSON.stringify(mode)};
