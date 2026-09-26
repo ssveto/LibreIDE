@@ -1,0 +1,48 @@
+{
+  "name": "freeAI",
+  "version": "1.0.0",
+  "desktopName": "com.freeAI.app",
+  "description": "Local file context for DeepSeek and Gemini via @ mentions",
+  "main": "main.js",
+  "author": "You",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --disable-gpu",
+    "dist": "electron-builder --linux",
+    "dist:appimage": "electron-builder --linux AppImage"
+  },
+  "dependencies": {
+    "chokidar": "^3.6.0"
+  },
+  "devDependencies": {
+    "electron": "^44.4.5",
+    "electron-builder": "^26.16.1",
+    "electron-reloader": "^1.2.3",
+    "nodemon": "^3.1.14"
+  },
+  "build": {
+    "appId": "com.freeAI.app",
+    "productName": "freeAI",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "chat-preload.js",
+      "main/**/*",
+      "ui/**/*",
+      "package.json"
+    ],
+    "linux": {
+      
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility",
+      "synopsis": "Local file context for AI chats",
+      "description": "Inject local files into DeepSeek and Gemini using @ mentions."
+    }
+  }
+}

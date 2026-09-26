@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Aide</title>
+  <link rel="stylesheet" href="style.css" />
+  <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';">
+</head>
+<body>
+  <!-- Top toolbar -->
+  <div id="toolbar">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <span class="brand-name">Aide</span>
+    </div>
+
+    <div class="service-switcher">
+      <button id="btnDeepseek" class="service-btn">DeepSeek</button>
+      <button id="btnGemini" class="service-btn">Gemini</button>
+    </div>
+
+    <div class="mode-switcher">
+      <button class="mode-btn active" data-mode="flash">Flash</button>
+      <button class="mode-btn" data-mode="extended">Extended</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="status">
+      <span id="indexStatus">0 files indexed</span>
+    </div>
+
+    <button id="settingsBtn" class="icon-btn" title="Workspaces">⚙</button>
+  </div>
+
+    <!-- Search overlay -->
+  <div id="searchPanel" class="hidden">
+    <div class="search-card" id="searchCard">
+      <div class="search-header">
+        <input
+          id="searchInput"
+          class="search-input"
+          type="text"
+          placeholder="Search file contents…  (e.g. TODO, functionName, useState)"
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <button id="searchRunBtn" class="primary-btn">Search</button>
+        <button id="closeSearchBtn" class="icon-btn" title="Close">✕</button>
+      </div>
+
+      <div class="search-options">
+        <label class="opt"><input type="checkbox" id="optCase" /> Case sensitive</label>
+        <label class="opt"><input type="checkbox" id="optRegex" /> Regex</label>
+        <label class="opt"><input type="checkbox" id="optWord" /> Whole word</label>
+        <span class="spacer"></span>
+        <span id="searchEngine" class="search-engine"></span>
+        <span id="searchStatus" class="search-status"></span>
+      </div>
+
+      <ul id="searchResults" class="search-results"></ul>
+    </div>
+  </div>
+
+  <!-- Settings overlay -->
+  <div id="settingsPanel" class="hidden">
+    <div class="settings-card">
+      <div class="settings-header">
+        <h2>Workspace Folders</h2>
+        <button id="closeSettingsBtn" class="icon-btn">✕</button>
+      </div>
+
+      <p class="settings-desc">
+        Add folders to index. Type <code>@</code> inside the chat input to
+        browse and insert files.
+      </p>
+
+      <ul id="workspaceList" class="workspace-list"></ul>
+
+      <div class="settings-actions">
+        <button id="addWorkspaceBtn" class="primary-btn">+ Add Folder</button>
+      </div>
+
+      <div class="settings-footer">
+        <span id="settingsIndexStatus">0 files indexed</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
