@@ -15,82 +15,230 @@
       <span class="brand-name">Aide</span>
     </div>
 
-    <div class="service-switcher">
+    <div class="service-switcher" id="serviceSwitcher">
       <button id="btnDeepseek" class="service-btn">DeepSeek</button>
       <button id="btnGemini" class="service-btn">Gemini</button>
+      <button id="btnGlm" class="service-btn">GLM</button>
+      <button id="btnKimi" class="service-btn">Kimi</button>
+      <button id="btnClaude" class="service-btn">Claude</button>
+      <button id="btnChatgpt" class="service-btn">ChatGPT</button>
     </div>
 
-    <div class="mode-switcher">
-      <button class="mode-btn active" data-mode="flash">Flash</button>
-      <button class="mode-btn" data-mode="extended">Extended</button>
+    <select id="serviceSelect" class="toolbar-select hidden" aria-label="AI service"></select>
+
+    <!-- New chat + the active service's recent conversations, centered. -->
+    <div id="quickBar">
+      <button id="newChatBtn" class="quick-btn quick-new" title="New chat" aria-label="New chat">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+      </button>
+      <button id="recentBtn0" class="quick-btn quick-recent hidden" type="button"></button>
+      <button id="recentBtn1" class="quick-btn quick-recent hidden" type="button"></button>
+      <button id="recentBtn2" class="quick-btn quick-recent hidden" type="button"></button>
+      <select id="recentSelect" class="toolbar-select hidden" aria-label="Recent chats"></select>
     </div>
 
     <div class="spacer"></div>
 
-    <button id="searchBtn" class="icon-btn" title="Search files (Ctrl+Shift+F)">🔍</button>
+    <button id="searchBtn" class="icon-btn" title="Search files (Ctrl+Shift+F)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="8"></circle>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      </svg>
+    </button>
 
+    <button id="editPanelBtn" class="icon-btn" title="Edit files">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 20h9"></path>
+        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+      </svg>
+    </button>
 
-    <div class="status">
-      <span id="indexStatus">0 files indexed</span>
-    </div>
+    <button id="editorBtn" class="icon-btn" title="Code editor">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="16 18 22 12 16 6"></polyline>
+        <polyline points="8 6 2 12 8 18"></polyline>
+      </svg>
+    </button>
 
-    <button id="settingsBtn" class="icon-btn" title="Workspaces">⚙</button>
+    <button id="sourcesBtn" type="button" class="index-badge" title="Sources &amp; files">
+      <svg class="index-badge-icon" viewBox="0 0 24 24" fill="none"
+           stroke="currentColor" stroke-width="2" stroke-linecap="round"
+           stroke-linejoin="round" aria-hidden="true">
+        <line x1="6" y1="3" x2="6" y2="15"></line>
+        <circle cx="18" cy="6" r="3"></circle>
+        <circle cx="6" cy="18" r="3"></circle>
+        <path d="M18 9a9 9 0 0 1-9 9"></path>
+      </svg>
+      <span id="indexCount">0</span>
+    </button>
   </div>
 
-    <!-- Search overlay -->
-  <div id="searchPanel" class="hidden">
-    <div class="search-card" id="searchCard">
-      <div class="search-header">
-        <input
-          id="searchInput"
-          class="search-input"
-          type="text"
-          placeholder="Search file contents…  (e.g. TODO, functionName, useState)"
-          spellcheck="false"
-          autocomplete="off"
-        />
-        <button id="searchRunBtn" class="primary-btn">Search</button>
-        <button id="closeSearchBtn" class="icon-btn" title="Close">✕</button>
+    <!-- Search sidebar -->
+  <div id="searchPanel" class="side-panel hidden">
+    <div class="panel-resizer" data-panel="search" title="Drag to resize"></div>
+    <div class="search-header">
+      <input
+        id="searchInput"
+        class="search-input"
+        type="text"
+        placeholder="Search files…"
+        spellcheck="false"
+        autocomplete="off"
+      />
+      <button id="closeSearchBtn" class="icon-btn" title="Close">✕</button>
+    </div>
+
+    <div class="search-options">
+      <label class="opt"><input type="checkbox" id="optCase" /> Case sensitive</label>
+      <label class="opt"><input type="checkbox" id="optRegex" /> Regex</label>
+      <label class="opt"><input type="checkbox" id="optWord" /> Whole word</label>
+    </div>
+
+    <div class="search-actions">
+      <button id="searchRunBtn" class="primary-btn">Search</button>
+      <span id="searchEngine" class="search-engine"></span>
+      <span id="searchStatus" class="search-status"></span>
+    </div>
+
+    <div id="searchCommand" class="search-command hidden">
+      <code id="searchCommandText"></code>
+      <button id="copySearchCommandBtn" class="copy-btn" title="Copy command">⧉</button>
+    </div>
+
+    <ul id="searchResults" class="search-results"></ul>
+  </div>
+
+  <!-- Code editor sidebar -->
+  <div id="editorPanel" class="side-panel hidden">
+    <div class="panel-resizer" data-panel="editor" title="Drag to resize"></div>
+    <div class="editor-header">
+      <span id="editorFileName" class="editor-file-name" title="No file open">No file open</span>
+      <span id="editorDirty" class="editor-dirty hidden" title="Unsaved changes">●</span>
+      <span class="editor-header-spacer"></span>
+      <button id="editorSearchBtn" class="icon-btn" title="Find &amp; replace (Ctrl+F)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+      </button>
+      <button id="editorSaveBtn" class="primary-btn small" disabled>Save</button>
+      <button id="closeEditorBtn" class="icon-btn" title="Close">✕</button>
+    </div>
+    <div id="editor-container" class="editor-container"></div>
+    <div id="editorStatus" class="editor-status"></div>
+  </div>
+
+  <!-- Edit workspace (floating two-card modal) -->
+  <div id="editOverlay" class="hidden">
+    <div id="editWorkspace" class="edit-workspace">
+      <!-- Left card: prompt -->
+      <div class="edit-card">
+        <div class="edit-card-header">
+          <h2>Edit prompt</h2>
+          <label class="edit-mode-toggle">
+            <input type="checkbox" id="editModeToggle" /> Edit mode
+          </label>
+        </div>
+        <p class="edit-card-desc">
+          This text is inserted into the chat. Tagged files define the payload.
+        </p>
+        <textarea id="editPromptText" class="edit-textarea"
+                  spellcheck="false" placeholder="Prompt to send…"></textarea>
+        <div class="edit-tagged">
+          <span class="edit-tagged-label">Tagged files</span>
+          <ul id="editTaggedList" class="edit-tagged-list"></ul>
+        </div>
+        <div class="edit-card-actions">
+          <button id="editCopyPromptBtn" class="ghost-btn">Copy</button>
+          <button id="editSavePromptBtn" class="ghost-btn">Save</button>
+          <button id="editResetPromptBtn" class="ghost-btn">Reset</button>
+          <button id="editInsertChatBtn" class="primary-btn">Insert into chat →</button>
+        </div>
       </div>
 
-      <div class="search-options">
-        <label class="opt"><input type="checkbox" id="optCase" /> Case sensitive</label>
-        <label class="opt"><input type="checkbox" id="optRegex" /> Regex</label>
-        <label class="opt"><input type="checkbox" id="optWord" /> Whole word</label>
-        <span class="spacer"></span>
-        <span id="searchEngine" class="search-engine"></span>
-        <span id="searchStatus" class="search-status"></span>
+      <!-- Right card: output -->
+      <div class="edit-card">
+        <div class="edit-card-header">
+          <h2>Model output</h2>
+          <button id="editPullFromChatBtn" class="ghost-btn small">Pull from chat</button>
+        </div>
+        <p class="edit-card-desc">
+          Paste the model's reply (FILE: + SEARCH/REPLACE), preview it, then apply.
+        </p>
+        <textarea id="editOutputText" class="edit-textarea"
+                  spellcheck="false" placeholder="Paste the model's response…"></textarea>
+        <div id="editPreviewWrap" class="edit-preview-wrap hidden">
+          <div class="edit-preview-head">
+            <span id="editPreviewSummary" class="edit-preview-summary"></span>
+            <button id="editPreviewCancelBtn" class="ghost-btn small">Cancel</button>
+          </div>
+          <pre id="editPreviewDiff" class="edit-preview-diff"></pre>
+        </div>
+        <div id="editResultStatus" class="edit-result-status"></div>
+        <div class="edit-card-actions">
+          <button id="editClearOutputBtn" class="ghost-btn">Clear</button>
+          <button id="editPreviewBtn" class="ghost-btn">Preview</button>
+          <button id="editApplyBtn" class="primary-btn" disabled>Apply</button>
+        </div>
       </div>
 
-      <ul id="searchResults" class="search-results"></ul>
+      <button id="closeEditOverlayBtn" class="icon-btn edit-close" title="Close">✕</button>
     </div>
   </div>
 
-  <!-- Settings overlay -->
-  <div id="settingsPanel" class="hidden">
-    <div class="settings-card">
-      <div class="settings-header">
-        <h2>Workspace Folders</h2>
-        <button id="closeSettingsBtn" class="icon-btn">✕</button>
+  <!-- Sources & files overlay -->
+  <div id="sourcesPanel" class="hidden">
+    <div class="sources-card">
+      <div class="sources-header">
+        <h2>Sources &amp; files</h2>
+        <div class="sources-header-actions">
+          <input
+            id="sourcesFilter"
+            class="search-input"
+            type="text"
+            placeholder="Filter files…"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button id="addSourceBtn" class="primary-btn small">+ Add Folder</button>
+          <button id="closeSourcesBtn" class="icon-btn" title="Close">✕</button>
+        </div>
       </div>
 
-      <p class="settings-desc">
-        Add folders to index. Type <code>@</code> inside the chat input to
-        browse and insert files.
-      </p>
+      <div class="sources-body">
+        <div class="sources-pane sources-tree-pane">
+          <div class="sources-pane-title">Folders</div>
+          <ul id="sourceTree" class="source-tree"></ul>
+        </div>
 
-      <ul id="workspaceList" class="workspace-list"></ul>
-
-      <div class="settings-actions">
-        <button id="addWorkspaceBtn" class="primary-btn">+ Add Folder</button>
+        <div class="sources-pane sources-index-pane">
+          <div class="sources-pane-title">
+            Indexed files
+            <span id="sourcesIndexCount" class="sources-count"></span>
+          </div>
+          <div id="pinnedWrap" class="sources-subwrap hidden">
+            <div class="sources-subtitle">Pinned</div>
+            <ul id="pinnedList" class="index-file-list pinned-list"></ul>
+          </div>
+          <ul id="indexFileList" class="index-file-list"></ul>
+        </div>
       </div>
 
-      <div class="settings-footer">
-        <span id="settingsIndexStatus">0 files indexed</span>
+      <div class="sources-footer">
+        <span id="sourcesStatus">0 files indexed</span>
       </div>
     </div>
   </div>
 
+  <script src="editor.bundle.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

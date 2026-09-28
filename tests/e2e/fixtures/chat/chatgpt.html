@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ChatGPT (test fixture)</title>
+  <style>body{font-family:sans-serif;background:#111;color:#eee}</style>
+</head>
+<body>
+  <div id="prompt-textarea" contenteditable="true" role="textbox" style="min-height:60px;border:1px solid #555"> </div>
+  <input type="file" multiple />
+  <script>
+    window.__attached = [];
+    var inputs = document.querySelectorAll('input[type="file"]');
+    Array.prototype.forEach.call(inputs, function (input) {
+      input.addEventListener('change', function () {
+        window.__attached = Array.prototype.slice.call(input.files || []).map(function (f) { return f.name; });
+        var chip = document.createElement('div');
+        chip.setAttribute('data-testid', 'attachment-chip');
+        chip.textContent = window.__attached.join(',');
+        document.body.appendChild(chip);
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,5 +1,34 @@
 const { ipcRenderer, contextBridge } = require('electron');
 
+// Command-line flags the main process passes via `additionalArguments`.
+const argv = process.argv;
+function arg(prefix) {
+  const a = argv.find((s) => s.startsWith(prefix));
+  return a ? a.slice(prefix.length) : null;
+}
+
+// ---------- Credential capture bridge ----------
+// Reads the nonce/service and forwards captured login credentials back. The
+// nonce is what makes this safe: without it, the message is ignored.
+(function () {
+  const NONCE   = arg('--aide-nonce=');
+  const SERVICE = arg('--aide-service=');
+
+  if (!NONCE) return;
+
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (!d || d.__aide_nonce !== NONCE) return;
+    if (d.type === 'credentials' && d.email && d.password) {
+      ipcRenderer.send('chat-credentials-captured', {
+        service: SERVICE,
+        email: d.email,
+        password: d.password,
+      });
+    }
+  });
+})();
+
 // ---------- State ----------
 let dropdownEl = null;
 let activeInput = null;
@@ -7,10 +36,11 @@ let currentQuery = '';
 let currentResults = [];
 let selectedIndex = 0;
 let searchDebounce = null;
+let searchGeneration = 0;
 let dropdownItems = [];
 let lastResultsSig = '';
 
-console.log('[LC] chat-preload loaded, url =', location.href);
+if (arg('--aide-debug=')) console.log('[LC] chat-preload loaded, url =', location.href);
 
 // ---------- Theme detection ----------
 
@@ -99,6 +129,12 @@ function scrollSelectedIntoView() {
 }
 
 function hideDropdown() {
+  // Cancel any queued/in-flight search — otherwise a debounced 'search-files'
+  // result can land after hideDropdown() and re-render/re-open the dropdown.
+  clearTimeout(searchDebounce);
+  searchDebounce = null;
+  searchGeneration++;
+
   if (dropdownEl) dropdownEl.style.display = 'none';
   currentResults = [];
   dropdownItems = [];
@@ -207,7 +243,7 @@ function positionDropdown() {
   dropdownEl.style.width = `${width}px`;
 }
 
-// ---------- @ Detection ----------
+// ---------- / Detection ----------
 
 function isEditable(el) {
   if (!el) return false;
@@ -263,9 +299,14 @@ document.addEventListener('input', (e) => {
   currentQuery = query;
 
   clearTimeout(searchDebounce);
+  const generation = ++searchGeneration;
   searchDebounce = setTimeout(async () => {
     try {
-      currentResults = await ipcRenderer.invoke('search-files', currentQuery);
+      const results = await ipcRenderer.invoke('search-files', currentQuery);
+      // Bail if the dropdown was hidden (or a newer query started) while the
+      // search was in flight.
+      if (generation !== searchGeneration) return;
+      currentResults = results;
       selectedIndex = 0;
       renderDropdown();
     } catch (err) {
@@ -353,8 +394,9 @@ window.addEventListener('scroll', hideDropdown, true);
 
 // ---------- File Selection & Injection ----------
 
+const INLINE_MAX_BYTES = 32 * 1024;   // ~300–500 lines
+
 async function selectFile(file) {
-  console.log('[LC][selectFile] called with file =', file);
   hideDropdown();
 
   // Main filters on editMode + workspace; safe to send unconditionally.
@@ -367,7 +409,7 @@ async function selectFile(file) {
     return;
   }
 
-  // Files flagged inline (e.g. the edit-prompt.md) skip the CDP upload path
+  // Files flagged inline (e.g. edit-prompt.md) skip the CDP upload path
   // entirely and get pasted as text into the chat input.
   if (file.inline && file.isText) {
     try {
@@ -379,22 +421,31 @@ async function selectFile(file) {
     return;
   }
 
+  const tryInlineFirst = file.isText && (file.size ?? 0) < INLINE_MAX_BYTES;
+
   try {
     const result = await ipcRenderer.invoke('attach-file', file.path);
     if (result && result.success) {
+      console.debug('[attach] succeeded via', result.method);
       if (inputEl.isConnected) removeQueryFromInput(inputEl);
       return;
     }
 
     const errorMsg = (result && result.error) || 'unknown error';
-    if (file.isText && inputEl.isConnected) {
+    if (tryInlineFirst && inputEl.isConnected) {
       await injectTextFile(file, inputEl);
       return;
     }
 
+    // Large file that failed to attach — do NOT truncate inline.
+    // Silently dropping content produces confidently-wrong edits.
     showToast('Attach failed: ' + errorMsg);
   } catch (err) {
     console.error('[LC][selectFile] threw:', err);
+    if (tryInlineFirst && inputEl.isConnected) {
+      await injectTextFile(file, inputEl);
+      return;
+    }
     showToast('Attach failed: ' + (err?.message || 'unknown error'));
   }
 }
@@ -500,12 +551,12 @@ function removeQueryFromInput(inputEl) {
     inputEl.dispatchEvent(new Event('input', { bubbles: true }));
     inputEl.dispatchEvent(new Event('change', { bubbles: true }));
   } else {
+    inputEl.focus();
     const before = getTextBeforeCaret(inputEl);
-    const match = normalizeText(before).match(/(?:^|\s)@([\w\.\-\/]*)$/);
+    const match = normalizeText(before).match(/(?:^|\s)\/([\w\.\-\/]*)$/);
     if (!match) return;
 
     const charsToDelete = match[1].length + 1;
-    inputEl.focus();
     for (let i = 0; i < charsToDelete; i++) {
       document.execCommand('delete', false, null);
     }

@@ -1,44 +1,111 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electron');
+const crypto = require('crypto');
 //app.disableHardwareAcceleration();
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { FileIndexer } = require('./main/fileIndexer');
+const { TerminalRunner, resolveTerminalCwd } = require('./main/terminal');
 const {
   parseEdits,
   validateEdits,
   applyEdits,
+  applyOne,
+  previewEdits,
   isInsideWorkspace,
   relativeToAnyWorkspace,
   buildEditPrompt,
+  DEFAULT_EDIT_PROMPT,
 } = require('./main/codeEditor');
 
+const { safeStorage } = require('electron');
+
+const { attachFileToService } = require('./main/attach/attach-driver');
+const { searchWorkspace } = require('./main/search');
+const {
+  clampSidePanelWidth,
+  sidePanelWidthFor,
+  clampTerminalHeight,
+  terminalHeightFor,
+  TERMINAL_FAB_SIZE,
+  TERMINAL_FAB_MARGIN,
+} = require('./main/layout');
+const { getActiveService } = require('./main/serviceUrl');
+const {
+  matchConversation,
+  upsertRecent,
+  updateTitle,
+  labelFor,
+  newChatUrl,
+  newChatShortcut,
+} = require('./main/recents');
+
+// Test seam: run against a throwaway userData directory so E2E never touches
+// the developer's real settings/credentials. Must run before any getPath call.
+if (process.env.AIDE_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.AIDE_USER_DATA_DIR));
+}
+
+// Test seam: load hermetic local fixture pages instead of the live chat sites.
+const TEST_MODE = process.env.AIDE_TEST === '1';
+
 const TOOLBAR_HEIGHT = 52;
+const MAX_RECENTS_PER_SERVICE = 10;
+const RECENTS_SHOWN = 3;
 const DEEPSEEK_URL = 'https://chat.deepseek.com';
 const GEMINI_URL = 'https://gemini.google.com/app';
-
-// Use a standard Chrome User-Agent to avoid DeepSeek's bot detection
-const chromeVersion = process.versions.chrome;
-const standardUA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
-app.userAgentFallback = standardUA;
+const GLM_URL = 'https://chat.z.ai';
+const KIMI_URL = 'https://www.kimi.com';
+const CLAUDE_URL = 'https://claude.ai';
+const CHATGPT_URL = 'https://chatgpt.com';
 
 // Remove the automation flag that marks this as a controlled browser
-app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+//app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 
-try {
-  require('electron-reloader')(module);
-} catch {}
+if (!TEST_MODE) {
+  try {
+    require('electron-reloader')(module);
+  } catch {}
+}
 
 let mainWindow = null;
 let chatView = null;
 let chatVisible = true;
 const chatViews = new Map();   // service -> WebContentsView
-const CHAT_URLS = { deepseek: DEEPSEEK_URL, gemini: GEMINI_URL };
+const chatViewNonces = new Map(); // service -> credential-capture nonce
+let sidePanelVisible = false;
+// Native overlay view layered above the chat views; it never resizes them.
+let terminalView = null;
+let terminalOpen = false;
+const terminalRunner = new TerminalRunner();
+const CHAT_URLS = {
+  deepseek: DEEPSEEK_URL,
+  gemini: GEMINI_URL,
+  glm: GLM_URL,
+  kimi: KIMI_URL,
+  claude: CLAUDE_URL,
+  chatgpt: CHATGPT_URL,
+};
+
+const SERVICE_LABELS = {
+  deepseek: 'DeepSeek',
+  gemini: 'Gemini',
+  glm: 'GLM',
+  kimi: 'Kimi',
+  claude: 'Claude',
+  chatgpt: 'ChatGPT',
+};
+
+const CREDS_PATH = path.join(app.getPath('userData'), 'credentials.bin');
+let credsCache = null;
+// Guards against stacking multiple "Save password?" dialogs at once.
+let savePromptOpen = false;
 
 // ---------- Single-instance lock ----------
-// A second copy of the app would try to open the same persist:deepseek and
-// persist:gemini partitions, hitting the IndexedDB LOCK and logging the user
-// out of the chat services. Refuse to start a second copy; instead focus the
-// window that's already running.
+// A second copy of the app would try to open the same `persist:<service>`
+// partitions, hitting the IndexedDB LOCK and logging the user out of the chat
+// services. Refuse to start a second copy; instead focus the window that's
+// already running.
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
@@ -55,17 +122,59 @@ app.on('second-instance', () => {
 
 const settingsPath = path.join(app.getPath('userData'), 'settings.json');
 let settings = {
-  workspaces: [],
+  sources: [],
+  disabledPaths: [],
+  pinnedFiles: [],
   activeService: 'deepseek',
+  sidePanelWidth: null,
+  editPrompt: DEFAULT_EDIT_PROMPT,
+  recentConversations: {},
+  terminalHeight: null,
 };
 
 try {
   const raw = fs.readFileSync(settingsPath, 'utf-8');
-  settings = { ...settings, ...JSON.parse(raw) };
-  if (!Array.isArray(settings.workspaces)) {
-    settings.workspaces = [];
+  const parsed = JSON.parse(raw);
+  settings = { ...settings, ...parsed };
+  if (typeof settings.editPrompt !== 'string') {
+    settings.editPrompt = DEFAULT_EDIT_PROMPT;
+  }
+  // Migrate the legacy `workspaces: string[]` shape into source objects. The
+  // first time we save, `workspaces` is dropped entirely.
+  if (Array.isArray(parsed.sources)) {
+    settings.sources = parsed.sources
+      .filter((s) => s && typeof s.path === 'string')
+      .map((s) => ({
+        path: path.resolve(s.path),
+        enabled: s.enabled !== false,
+        label: typeof s.label === 'string' ? s.label : null,
+      }));
+  } else if (Array.isArray(parsed.workspaces)) {
+    settings.sources = parsed.workspaces.map((w) => ({
+      path: path.resolve(w),
+      enabled: true,
+      label: null,
+    }));
   } else {
-    settings.workspaces = settings.workspaces.map((w) => path.resolve(w));
+    settings.sources = [];
+  }
+  delete settings.workspaces;
+  if (!Array.isArray(parsed.disabledPaths)) {
+    settings.disabledPaths = [];
+  } else {
+    settings.disabledPaths = parsed.disabledPaths.map((p) => path.resolve(p));
+  }
+  if (!Array.isArray(parsed.pinnedFiles)) {
+    settings.pinnedFiles = [];
+  } else {
+    settings.pinnedFiles = parsed.pinnedFiles.map((p) => path.resolve(p));
+  }
+  if (
+    !settings.recentConversations ||
+    typeof settings.recentConversations !== 'object' ||
+    Array.isArray(settings.recentConversations)
+  ) {
+    settings.recentConversations = {};
   }
 } catch {
   // First run
@@ -79,9 +188,97 @@ function saveSettings() {
   }
 }
 
+// Every configured root (enabled or not) is a valid confinement boundary so a
+// disabled repo's files can still be opened in the editor.
+function allSourcePaths() {
+  return (settings.sources || []).map((s) => s.path);
+}
+
+// Only enabled roots contribute to the index, content search, and `/` mentions.
+function enabledSourcePaths() {
+  return (settings.sources || [])
+    .filter((s) => s.enabled !== false)
+    .map((s) => s.path);
+}
+
+function sourceFilePath(absPath, sources = allSourcePaths()) {
+  const abs = path.resolve(absPath);
+  for (const root of sources) {
+    const rel = path.relative(root, abs);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return true;
+  }
+  return false;
+}
+
 // ---------- Chat View Management ----------
 
+function serviceRecents(service) {
+  const list = settings.recentConversations[service];
+  return Array.isArray(list) ? list : [];
+}
+
+function recentConversationsFor(service, limit = RECENTS_SHOWN) {
+  return serviceRecents(service)
+    .slice(0, limit)
+    .map((entry) => ({ ...entry, label: labelFor(service, entry) }));
+}
+
+function broadcastRecents() {
+  const payload = {
+    service: settings.activeService,
+    items: recentConversationsFor(settings.activeService),
+  };
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send('recents-updated', payload);
+  }
+}
+
+// Called on every navigation inside a chat view. Only conversation URLs are
+// recorded; the new-chat landing page and login routes are ignored.
+function recordConversation(service, url) {
+  const hit = matchConversation(service, url);
+  if (!hit) return;
+
+  const prev = serviceRecents(service);
+  const existing = prev.find((e) => e && e.id === hit.id);
+  const entry = {
+    id: hit.id,
+    url: hit.url,
+    title: (existing && existing.title) || '',
+    ts: Date.now(),
+  };
+  settings.recentConversations[service] = upsertRecent(
+    prev,
+    entry,
+    MAX_RECENTS_PER_SERVICE
+  );
+  saveSettings();
+  broadcastRecents();
+}
+
+function refreshConversationTitle(service, url, title) {
+  if (typeof title !== 'string' || !title.trim()) return;
+  const hit = matchConversation(service, url);
+  if (!hit) return;
+
+  const prev = serviceRecents(service);
+  if (!prev.some((e) => e && e.id === hit.id)) return;
+
+  const next = updateTitle(prev, hit.id, title.trim());
+  if (next === prev) return;
+
+  settings.recentConversations[service] = next;
+  saveSettings();
+  broadcastRecents();
+}
+
+// Right-hand search/editor sidebar sizing lives in ./main/layout so the same
+// math can be unit-tested with plain Node (no Electron required).
+
 function createChatView(service) {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  chatViewNonces.set(service, nonce);
+
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'chat-preload.js'),
@@ -89,22 +286,47 @@ function createChatView(service) {
       nodeIntegration: false,
       partition: `persist:${service}`,
       backgroundThrottling: false,
+      additionalArguments: [
+        `--aide-nonce=${nonce}`,
+        `--aide-service=${service}`,
+        ...(process.env.ATTACH_DEBUG === '1' ? ['--aide-debug=1'] : []),
+      ],
     },
   });
-  
-  view.webContents.loadURL(CHAT_URLS[service]);
 
-  // SPAs (DeepSeek, Gemini) finalize their layout a tick or two after
-  // did-finish-load. Re-apply bounds at 0 / 120 / 400 ms to cover that.
+  if (TEST_MODE) {
+    // Hermetic fixture page; never hits the network or requires a login.
+    view.webContents.loadFile(
+      path.join(__dirname, 'tests', 'e2e', 'fixtures', 'chat', `${service}.html`)
+    );
+  } else {
+    view.webContents.loadURL(CHAT_URLS[service]);
+  }
+
   view.webContents.on('did-finish-load', () => {
     layoutChatViews();
     setTimeout(layoutChatViews, 120);
     setTimeout(layoutChatViews, 400);
+    if (!TEST_MODE) installCredentialHandlers(service, view.webContents, nonce);
   });
 
-  // Also covers the very-first-paint case where the bounds set at attach
-  // time were applied to a not-yet-laid-out document.
   view.webContents.on('did-frame-finish-load', () => layoutChatViews());
+
+  view.webContents.on('did-navigate-in-page', () => {
+    if (!TEST_MODE) installCredentialHandlers(service, view.webContents, nonce);
+  });
+
+  // Track in-page navigations to conversation URLs for the quick bar.
+  view.webContents.on('did-navigate', (_e, url) => recordConversation(service, url));
+  view.webContents.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (isMainFrame === false) return;
+    recordConversation(service, url);
+  });
+  view.webContents.on('page-title-updated', (_e, title) => {
+    try {
+      refreshConversationTitle(service, view.webContents.getURL(), title);
+    } catch {}
+  });
 
   return view;
 }
@@ -125,19 +347,33 @@ function getOrCreateChatView(service) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.contentView.addChildView(view);
     layoutChatViews();
+    // Re-raise the terminal overlay: addChildView puts the newest view on top.
+    raiseTerminalView();
   }
   return view;
+}
+
+function setActiveService(service) {
+  if (!CHAT_URLS[service]) return false;
+  settings.activeService = service;
+  saveSettings();
+  getOrCreateChatView(service);
+  chatView = chatViews.get(service);
+  layoutChatViews();
+  broadcastRecents();
+  return true;
 }
 
 function layoutChatViews({ nudge = false } = {}) {
   if (!mainWindow) return;
 
   const { width, height } = mainWindow.getContentBounds();
+  const reserved = sidePanelVisible ? sidePanelWidthFor(settings.sidePanelWidth, width) : 0;
   const activeBounds = chatVisible
     ? {
         x: 0,
         y: TOOLBAR_HEIGHT,
-        width: Math.max(0, width),
+        width: Math.max(0, width - reserved),
         height: Math.max(0, height - TOOLBAR_HEIGHT),
       }
     : { x: 0, y: 0, width: 0, height: 0 };
@@ -164,6 +400,8 @@ function layoutChatViews({ nudge = false } = {}) {
       view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     }
   }
+
+  layoutTerminalView();
 }
 
 function updateViewBounds() {
@@ -175,25 +413,228 @@ function setChatViewVisible(visible) {
   layoutChatViews(); 
 }
 
-function getActiveService(wc) {
+// ---------- Terminal (command runner) ----------
+// A WebContentsView layered *above* the chat views. Collapsed it is a small
+// floating button in the bottom-right; expanded it spans the chat area at the
+// bottom. It overlays chat without ever resizing it.
+
+function createTerminalView() {
+  if (terminalView && !terminalView.webContents.isDestroyed()) return terminalView;
+
+  terminalView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'terminal-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  if (typeof terminalView.setBackgroundColor === 'function') {
+    terminalView.setBackgroundColor('#1c1c1e');
+  }
+  terminalView.webContents.loadFile(path.join(__dirname, 'ui', 'terminal.html'));
+  terminalView.webContents.on('did-finish-load', () => {
+    layoutTerminalView();
+    pushTerminalState();
+  });
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.contentView.addChildView(terminalView);
+    layoutTerminalView();
+  }
+  return terminalView;
+}
+
+// addChildView always appends on top, so any later chat view would cover the
+// terminal. Re-adding it moves it back to the top of the z-order.
+function raiseTerminalView() {
+  if (!terminalView || terminalView.webContents.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
-    const host = new URL(wc.getURL()).hostname;
-    if (host.includes('gemini.google.com')) return 'gemini';
-    if (host.includes('deepseek.com')) return 'deepseek';
-    return 'unknown';
+    if (typeof mainWindow.contentView.removeChildView === 'function') {
+      mainWindow.contentView.removeChildView(terminalView);
+    }
+  } catch {}
+  try {
+    mainWindow.contentView.addChildView(terminalView);
+  } catch {}
+}
+
+function terminalCwd() {
+  return resolveTerminalCwd(settings.sources, os.homedir());
+}
+
+function layoutTerminalView() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!terminalView || terminalView.webContents.isDestroyed()) return;
+
+  const { width, height } = mainWindow.getContentBounds();
+  const reserved = sidePanelVisible ? sidePanelWidthFor(settings.sidePanelWidth, width) : 0;
+  const availWidth = Math.max(0, width - reserved);
+
+  if (!terminalOpen) {
+    terminalView.setBounds({
+      x: Math.max(0, availWidth - TERMINAL_FAB_SIZE - TERMINAL_FAB_MARGIN),
+      y: Math.max(0, height - TERMINAL_FAB_SIZE - TERMINAL_FAB_MARGIN),
+      width: TERMINAL_FAB_SIZE,
+      height: TERMINAL_FAB_SIZE,
+    });
+    return;
+  }
+
+  const panelHeight = terminalHeightFor(settings.terminalHeight, height);
+  terminalView.setBounds({
+    x: 0,
+    y: Math.max(0, height - panelHeight),
+    width: availWidth,
+    height: panelHeight,
+  });
+}
+
+function terminalState() {
+  return {
+    open: terminalOpen,
+    height: terminalHeightFor(
+      settings.terminalHeight,
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.getContentBounds().height
+        : 860
+    ),
+    cwd: terminalCwd(),
+    running: terminalRunner.running,
+  };
+}
+
+function pushTerminalState() {
+  if (!terminalView || terminalView.webContents.isDestroyed()) return;
+  terminalView.webContents.send('terminal-state', terminalState());
+}
+
+function setTerminalOpen(open) {
+  terminalOpen = Boolean(open);
+  if (!terminalView) createTerminalView();
+  layoutTerminalView();
+  raiseTerminalView();
+  pushTerminalState();
+  return terminalOpen;
+}
+
+function activeServiceForWebContents(wc) {
+  try {
+    return getActiveService(wc.getURL());
   } catch {
     return 'unknown';
   }
 }
 
+function loadCreds() {
+  if (credsCache) return credsCache;
+  try {
+    const buf = fs.readFileSync(CREDS_PATH);
+    const json = safeStorage.isEncryptionAvailable()
+      ? safeStorage.decryptString(buf)
+      : buf.toString('utf8');
+    credsCache = JSON.parse(json);
+  } catch {
+    credsCache = {};
+  }
+  return credsCache;
+}
+
+function saveCreds(creds) {
+  credsCache = creds;
+  const json = JSON.stringify(creds);
+  const buf = safeStorage.isEncryptionAvailable()
+    ? safeStorage.encryptString(json)
+    : Buffer.from(json, 'utf8');
+  fs.writeFileSync(CREDS_PATH, buf, { mode: 0o600 });
+}
+
+function buildAutofillScript(email, password) {
+  return `(() => {
+    // Refresh the stored credential on every injection so SPA navigations
+    // (e.g. logout -> login page) refill with the latest values.
+    window.__aideAutofillCreds = {
+      email: ${JSON.stringify(email)},
+      password: ${JSON.stringify(password)},
+    };
+
+    const EMAIL_SEL =
+      'input[type="email"], input[name="email"], input[name="login"], ' +
+      'input[name="username"], input[autocomplete="username"], ' +
+      'input[autocomplete="email"], input[placeholder*="mail" i]';
+
+    function setNativeValue(el, value) {
+      const proto = Object.getPrototypeOf(el);
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.set) desc.set.call(el, value);
+      else el.value = value;
+      el.dispatchEvent(new Event('input',  { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function fillNow() {
+      const creds = window.__aideAutofillCreds || {};
+      if (!creds.email) return false;
+      let did = false;
+      const e = document.querySelector(EMAIL_SEL);
+      const p = document.querySelector('input[type="password"]');
+      if (e && !e.value) { setNativeValue(e, creds.email);    did = true; }
+      if (p && !p.value) { setNativeValue(p, creds.password); did = true; }
+      const rm = document.querySelector(
+        'input[type="checkbox"][name*="remember" i], ' +
+        'input[type="checkbox"][id*="remember" i]'
+      );
+      if (rm && !rm.checked) rm.click();
+      return did;
+    }
+
+    // Bind the focus listener once per page; it reads the live creds global.
+    if (!window.__aideAutofillFocusBound) {
+      window.__aideAutofillFocusBound = true;
+      document.addEventListener('focusin', (ev) => {
+        const t = ev.target;
+        if (!t || !t.matches) return;
+        if (t.matches(EMAIL_SEL) || t.matches('input[type="password"]')) {
+          const creds = window.__aideAutofillCreds || {};
+          if (!creds.email) return;
+          const e = document.querySelector(EMAIL_SEL);
+          const p = document.querySelector('input[type="password"]');
+          if (e && !e.value) setNativeValue(e, creds.email);
+          if (p && !p.value) setNativeValue(p, creds.password);
+        }
+      }, true);
+    }
+
+    // Re-arm the retry loop on every injection (the previous one may have
+    // already given up after its 30s window).
+    if (window.__aideAutofillIv) clearInterval(window.__aideAutofillIv);
+    fillNow();
+    let tries = 0;
+    window.__aideAutofillIv = setInterval(() => {
+      if (fillNow() || ++tries > 120) {
+        clearInterval(window.__aideAutofillIv);
+        window.__aideAutofillIv = null;
+      }
+    }, 250);
+  })();`;
+}
+
+async function tryAutofill(service, wc) {
+  const c = loadCreds()[service];
+  if (!c || !c.email || !c.password) return;
+  try {
+    await wc.executeJavaScript(buildAutofillScript(c.email, c.password), true);
+  } catch {}
+}
+
 const fileIndexer = new FileIndexer();
 
-// ---------- Chat mode state ----------
-let currentChatMode = 'flash';
 // ---------- Edit-mode state ----------
 let editMode = false;
 const editSet = new Set();                       
 const MAX_EDIT_FILE_BYTES = 100 * 1024;          
+const MAX_SAVE_FILE_BYTES = 10 * 1024 * 1024;    // keep in step with get-file-content
 const EDIT_PROMPT_PATH = path.join(app.getPath('userData'), 'edit-prompt.md');
 
 // ---------- Window Creation ----------
@@ -202,7 +643,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
-    minWidth: 800,
+    minWidth: 480,
     minHeight: 600,
     title: 'Aide',
     backgroundColor: '#1c1c1e',
@@ -216,12 +657,17 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'ui', 'index.html'));
 
-  // Pre-initialize and attach BOTH chat views to contentView
-  for (const service of ['deepseek', 'gemini']) {
-    getOrCreateChatView(service);
+  // Pre-initialize the default services plus whatever was last active.
+  // GLM/Kimi/Claude/ChatGPT are created lazily on first switch to keep
+  // startup light.
+  for (const service of new Set(['deepseek', 'gemini', settings.activeService])) {
+    if (CHAT_URLS[service]) getOrCreateChatView(service);
   }
 
   chatView = chatViews.get(settings.activeService);
+
+  // Layer the terminal overlay above the (already-added) chat views.
+  createTerminalView();
 
   mainWindow.on('resize', updateViewBounds);
   mainWindow.on('maximize', updateViewBounds);
@@ -235,19 +681,162 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
+    terminalRunner.killAll();
     for (const v of chatViews.values()) {
       try { if (!v.webContents.isDestroyed()) v.webContents.close(); } catch {}
     }
+    try {
+      if (terminalView && !terminalView.webContents.isDestroyed()) {
+        terminalView.webContents.close();
+      }
+    } catch {}
+    terminalView = null;
     chatViews.clear();
+    chatViewNonces.clear();
     mainWindow = null;
     chatView = null;
   });
 }
 
+function installCredentialHandlers(service, wc, nonce) {
+  if (wc.isDestroyed()) return;
+
+  const saved = loadCreds()[service];
+  const fill = saved && saved.email
+    ? wc.executeJavaScript(buildAutofillScript(saved.email, saved.password), true)
+        .catch(() => {})
+    : Promise.resolve();
+
+  fill.then(() => {
+    if (wc.isDestroyed()) return;
+    wc.executeJavaScript(buildLoginWatcherScript(nonce, service), true)
+      .catch(() => {});
+  });
+}
+
+function buildLoginWatcherScript(nonce, service) {
+  return `(() => {
+    const NONCE   = ${JSON.stringify(nonce)};
+    const SERVICE = ${JSON.stringify(service)};
+
+    // Reset per-navigation capture state. Re-injection must NOT early-return:
+    // an SPA can navigate back to a login form without a full page reload.
+    window.__aideWatcherPending = null;
+    window.__aideWatcherSaved = false;
+    window.__aideWatcherLoggedInSince = 0;
+
+    const EMAIL_SEL =
+      'input[type="email"], input[name="email"], input[name="login"], ' +
+      'input[name="username"], input[autocomplete="username"], ' +
+      'input[autocomplete="email"], input[placeholder*="mail" i]';
+
+    function remember() {
+      const e = document.querySelector(EMAIL_SEL);
+      const p = document.querySelector('input[type="password"]');
+      if (e && p && e.value && p.value) {
+        window.__aideWatcherPending = { email: e.value.trim(), password: p.value };
+      }
+    }
+    window.__aideRemember = remember;
+
+    function looksLoggedIn() {
+      if (SERVICE === 'deepseek') {
+        return location.hostname.includes('deepseek.com')
+            && !location.pathname.startsWith('/sign_in')
+            && !location.pathname.startsWith('/sign-up')
+            && !document.querySelector('input[type="password"]');
+      }
+      if (SERVICE === 'gemini') {
+        return location.hostname.includes('gemini.google.com')
+            && !document.querySelector('input[type="password"]');
+      }
+      if (SERVICE === 'glm') {
+        return location.hostname.includes('z.ai')
+            && !document.querySelector('input[type="password"]');
+      }
+      if (SERVICE === 'kimi') {
+        return (location.hostname.includes('kimi.com')
+             || location.hostname.includes('moonshot.cn'))
+            && !document.querySelector('input[type="password"]');
+      }
+      if (SERVICE === 'chatgpt') {
+        return (location.hostname.includes('chatgpt.com')
+             || location.hostname.includes('chat.openai.com'))
+            && !document.querySelector('input[type="password"]');
+      }
+      if (SERVICE === 'claude') {
+        return location.hostname.includes('claude.ai')
+            && !document.querySelector('input[type="password"]');
+      }
+      return false;
+    }
+
+    function startPolling() {
+      if (window.__aidePoller) return;
+      let tries = 0;
+      window.__aidePoller = setInterval(() => {
+        tries++;
+        const pending = window.__aideWatcherPending;
+        if (pending && !window.__aideWatcherSaved && looksLoggedIn()) {
+          // Wait for ~1.5s of stable "logged in" state before offering to
+          // save, so a transient render can't trigger a false prompt.
+          if (!window.__aideWatcherLoggedInSince) {
+            window.__aideWatcherLoggedInSince = Date.now();
+            return;
+          }
+          if (Date.now() - window.__aideWatcherLoggedInSince < 1500) return;
+
+          window.__aideWatcherSaved = true;
+          window.postMessage({
+            __aide_nonce: NONCE,
+            type: 'credentials',
+            email: pending.email,
+            password: pending.password,
+          }, '*');
+          window.__aideWatcherPending = null;
+          clearInterval(window.__aidePoller);
+          window.__aidePoller = null;
+        } else {
+          if (!looksLoggedIn()) window.__aideWatcherLoggedInSince = 0;
+          if (tries > 120) {
+            clearInterval(window.__aidePoller);
+            window.__aidePoller = null;
+          }
+        }
+      }, 500);
+    }
+    window.__aideStartPolling = startPolling;
+
+    // Bind listeners once per page load; handlers read live window state.
+    if (!window.__aideWatcherBound) {
+      window.__aideWatcherBound = true;
+      document.addEventListener('input',  () => window.__aideRemember(), true);
+      document.addEventListener('change', () => window.__aideRemember(), true);
+      document.addEventListener('submit', () => window.__aideRemember(), true);
+      document.addEventListener('click', (ev) => {
+        const btn = ev.target && ev.target.closest &&
+                    ev.target.closest('button, [role="button"], input[type="submit"]');
+        if (!btn) return;
+        const label = (btn.innerText || btn.value || '').toLowerCase();
+        if (/sign\\s*in|log\\s*in|continue|next|submit/.test(label)) window.__aideRemember();
+      }, true);
+
+      document.addEventListener('input',  () => window.__aideStartPolling(), true);
+      document.addEventListener('change', () => window.__aideStartPolling(), true);
+      document.addEventListener('submit', () => window.__aideStartPolling(), true);
+      document.addEventListener('click',  () => window.__aideStartPolling(), true);
+    }
+  })();`;
+}
+
 // ---------- File Indexer Initialization ----------
 
 function initIndexer() {
-  fileIndexer.setWorkspaces(settings.workspaces || []);
+  fileIndexer.setSources(settings.sources || []);
+    fileIndexer.setFileSelection({
+      disabledPaths: settings.disabledPaths || [],
+      pinnedFiles: settings.pinnedFiles || [],
+    });
     fileIndexer.on('index-updated', (count) => broadcastIndexUpdate(count)); 
   fileIndexer
     .buildIndex()
@@ -261,13 +850,28 @@ function initIndexer() {
 
 // ---------- IPC: File Search & Prompt Item ----------
 
-ipcMain.handle('read-file', async (_, filePath) => {
-  return await fs.readFile(filePath, 'utf-8');
-});
-
-ipcMain.handle('save-file', async (_, { filePath, content }) => {
-  await fs.writeFile(filePath, content, 'utf-8');
-  return true;
+ipcMain.handle('save-file', async (_e, payload = {}) => {
+  try {
+    const { filePath, content } = payload;
+    if (typeof filePath !== 'string' || typeof content !== 'string') {
+      return { ok: false, error: 'Invalid payload' };
+    }
+    const abs = path.resolve(filePath);
+    if (!isInsideWorkspace(abs, allSourcePaths())) {
+      return { ok: false, error: 'Path outside workspace' };
+    }
+    if (Buffer.byteLength(content, 'utf8') > MAX_SAVE_FILE_BYTES) {
+      return { ok: false, error: 'Content too large to save (>10 MB)' };
+    }
+    const stat = await fs.promises.stat(abs).catch(() => null);
+    if (!stat || !stat.isFile()) {
+      return { ok: false, error: 'Target is not a file' };
+    }
+    await fs.promises.writeFile(abs, content, 'utf-8');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
 });
 
 ipcMain.handle('search-files', (event, query) => {
@@ -301,77 +905,29 @@ ipcMain.handle('search-files', (event, query) => {
   }
 });
 
-ipcMain.handle('search-file-contents', async (_e, opts = {}) => {
-  const {
-    query = '',
-    caseSensitive = false,
-    regex = false,
-    wholeWord = false,
-  } = opts || {};
-
-  const trimmed = String(query);
-  if (!trimmed) return { ok: true, results: [], engine: 'js', truncated: false };
-
-  let pattern;
+ipcMain.handle('search-contents', async (_e, opts = {}) => {
   try {
-    if (regex) {
-      pattern = new RegExp(trimmed, caseSensitive ? 'g' : 'gi');
-    } else {
-      let esc = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (wholeWord) esc = `\\b${esc}\\b`;
-      pattern = new RegExp(esc, caseSensitive ? 'g' : 'gi');
-    }
+    return await searchWorkspace({
+      opts: {
+        query: opts.query || '',
+        caseSensitive: Boolean(opts.caseSensitive),
+        regex: Boolean(opts.regex),
+        wholeWord: Boolean(opts.wholeWord),
+      },
+      roots: enabledSourcePaths(),
+      files: fileIndexer.index,
+    });
   } catch (err) {
-    return { ok: false, error: 'Invalid pattern: ' + err.message };
+    return { ok: false, engine: 'rg', command: null, results: [], truncated: false,
+      error: err.message };
   }
-
-  const MAX_RESULTS   = 200;
-  const MAX_FILE_SIZE = 2 * 1024 * 1024; // skip >2MB files
-
-  const results = [];
-  const files = (fileIndexer.index || []).filter((f) => f.isText);
-
-  for (const file of files) {
-    if (results.length >= MAX_RESULTS) break;
-    try {
-      const stat = await fs.promises.stat(file.path);
-      if (stat.size > MAX_FILE_SIZE) continue;
-
-      const content = await fs.promises.readFile(file.path, 'utf-8');
-      const lines = content.split(/\r?\n/);
-
-      for (let i = 0; i < lines.length; i++) {
-        pattern.lastIndex = 0;
-        const m = pattern.exec(lines[i]);
-        if (m) {
-          results.push({
-            path: file.path,
-            relPath: file.relPath,
-            line: i + 1,
-            column: m.index + 1,
-            text: lines[i].slice(0, 400),
-          });
-          if (results.length >= MAX_RESULTS) break;
-        }
-      }
-    } catch {
-      // unreadable / binary — skip
-    }
-  }
-
-  return {
-    ok: true,
-    results,
-    engine: 'js',
-    truncated: results.length >= MAX_RESULTS,
-  };
 });
 
 ipcMain.handle('get-file-content', async (event, filePath) => {
   try {
     const abs = path.resolve(filePath);
     const isPrompt = abs === path.resolve(EDIT_PROMPT_PATH);
-    if (!isPrompt && !isInsideWorkspace(abs, settings.workspaces)) {
+    if (!isPrompt && !isInsideWorkspace(abs, allSourcePaths())) {
       return { error: 'Path outside workspace' };
     }
     const stat = await fs.promises.stat(abs);
@@ -385,69 +941,6 @@ ipcMain.handle('get-file-content', async (event, filePath) => {
   }
 });
 
-ipcMain.handle('set-chat-mode', async (event, mode) => {
-  const normalized = mode === 'extended' ? 'extended' : 'flash';
-  const view = chatViews.get(settings.activeService);
-  if (!view || view.webContents.isDestroyed()) {
-    return { success: false, error: 'Chat view not available' };
-  }
-
-  try {
-    const result = await view.webContents.executeJavaScript(`
-      (async () => {
-        const host = window.location.hostname;
-        const targetMode = ${JSON.stringify(mode)};
-
-        if (host.includes('deepseek.com')) {
-          const deepThinkBtn = Array.from(document.querySelectorAll('button, div[role="button"]'))
-            .find(el => el.innerText && el.innerText.includes('DeepThink'));
-
-          if (!deepThinkBtn) return { success: false, error: 'DeepThink button not found' };
-
-          const isActive = deepThinkBtn.classList.contains('active') || 
-                           deepThinkBtn.getAttribute('aria-checked') === 'true' ||
-                           deepThinkBtn.dataset.state === 'on';
-
-          if ((targetMode === 'extended' && !isActive) || (targetMode === 'flash' && isActive)) {
-            deepThinkBtn.click();
-            return { success: true, mode: targetMode };
-          }
-          return { success: true, mode: targetMode, note: 'Already in target mode' };
-        }
-
-        if (host.includes('gemini.google.com')) {
-          const pickerBtn = document.querySelector('button[aria-label*="model" i], button[aria-label*="Gemini" i], .model-picker-button');
-          if (pickerBtn) pickerBtn.click();
-
-          await new Promise(r => setTimeout(r, 150));
-
-          const menuItems = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button'));
-          const targetPattern = targetMode === 'extended' 
-            ? /extended|pro|thinking|advanced/i 
-            : /flash|fast/i;
-
-          const match = menuItems.find(el => targetPattern.test(el.innerText || ''));
-          if (match) {
-            match.click();
-            return { success: true, mode: targetMode };
-          }
-          return { success: false, error: 'Target model option not found in dropdown' };
-        }
-
-        return { success: false, error: 'Unsupported service' };
-      })();
-    `);
-    if (result && result.success) currentChatMode = normalized;
-    return result;
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-ipcMain.handle('get-chat-mode', () => currentChatMode); // whatever variable stores it
-
-
-
 // ---------- IPC: Edit Mode & Tag Set ----------
 
 ipcMain.handle('set-edit-mode', (_e, on) => {
@@ -460,7 +953,7 @@ ipcMain.handle('get-edit-mode', () => editMode);
 ipcMain.on('tag-file', (_e, filePath) => {
   if (!editMode || !filePath) return;
   const abs = path.resolve(filePath);
-  if (!isInsideWorkspace(abs, settings.workspaces)) return;
+  if (!isInsideWorkspace(abs, allSourcePaths())) return;
 
   editSet.add(abs);
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -492,7 +985,7 @@ async function loadEditTargets(paths) {
   const loaded = [];
   for (const p of paths) {
     const abs = path.resolve(p);
-    if (!isInsideWorkspace(abs, settings.workspaces)) {
+    if (!isInsideWorkspace(abs, allSourcePaths())) {
       throw new Error(`File outside workspace: ${abs}`);
     }
     const stat = await fs.promises.stat(abs);
@@ -502,7 +995,7 @@ async function loadEditTargets(paths) {
     const content = await fs.promises.readFile(abs, 'utf8');
     loaded.push({
       path: abs,
-      relPath: relativeToAnyWorkspace(abs, settings.workspaces),
+      relPath: relativeToAnyWorkspace(abs, allSourcePaths()),
       content,
     });
   }
@@ -514,7 +1007,7 @@ ipcMain.handle('write-edit-instructions', async (_e, opts = {}) => {
     const { instruction, fromPlan, files } = opts;
     const targets = (files && files.length) ? files : Array.from(editSet);
     if (targets.length === 0) {
-      return { ok: false, error: 'No files tagged. Turn on Edit mode, then @-mention files.' };
+      return { ok: false, error: 'No files tagged. Turn on Edit mode, then /-mention files.' };
     }
     const loaded = await loadEditTargets(targets);
     const effectiveInstruction =
@@ -584,7 +1077,7 @@ ipcMain.handle('read-edits-from-chat', async () => {
         raw,
       };
     }
-    const result = validateEdits(edits, settings.workspaces);
+    const result = validateEdits(edits, allSourcePaths());
     return {
       ok: result.ok,
       error: result.error,
@@ -606,12 +1099,12 @@ ipcMain.handle('read-edits-from-chat', async () => {
 
 ipcMain.handle('apply-edits', async (_e, { edits }) => {
   try {
-    const validated = validateEdits(edits, settings.workspaces);
-    if (!validated.ok) {
-      return { ok: false, edits: validated.edits, error: 'Validation failed at apply time' };
-    }
+    const validated = validateEdits(edits, allSourcePaths());
+    // Blocks apply independently; invalid ones are reported, not fatal.
     const results = applyEdits(validated.edits);
-    for (const r of results) if (r.ok) editSet.delete(r.file);
+    // applyEdits reports the original (possibly relative) `file` plus the
+    // resolved `absPath`; the edit set stores absolute paths.
+    for (const r of results) if (r.ok) editSet.delete(r.absPath || r.file);
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('edit-set-changed', Array.from(editSet));
     }
@@ -621,418 +1114,601 @@ ipcMain.handle('apply-edits', async (_e, { edits }) => {
   }
 });
 
-// ---------- IPC: CDP File Attachment Helpers ----------
+// ---------- IPC: Edit Panel (prompt template + text-to-edits) ----------
 
-async function dispatchTrustedClick(wc, nodeId) {
-  const { model } = await wc.debugger.sendCommand('DOM.getBoxModel', { nodeId });
-  if (!model || !model.content || model.content.length < 8) {
-    throw new Error(`Could not get clickable box model for node ${nodeId}`);
+ipcMain.handle('get-edit-prompt', () => settings.editPrompt || DEFAULT_EDIT_PROMPT);
+
+ipcMain.handle('set-edit-prompt', (_e, text) => {
+  if (typeof text !== 'string') return settings.editPrompt || DEFAULT_EDIT_PROMPT;
+  settings.editPrompt = text;
+  saveSettings();
+  return settings.editPrompt;
+});
+
+ipcMain.handle('reset-edit-prompt', () => {
+  settings.editPrompt = DEFAULT_EDIT_PROMPT;
+  saveSettings();
+  return settings.editPrompt;
+});
+
+// Parse raw assistant text pasted into the Edit panel into validated edits.
+// Shared by preview and apply so both agree on matches.
+function parseValidateFromText(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return { error: 'No text to apply' };
   }
-  const [x1, y1, , , x3, y3] = model.content;
-  const cx = (x1 + x3) / 2;
-  const cy = (y1 + y3) / 2;
-
-  await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
-    type: 'mouseMoved', x: cx, y: cy,
-  });
-  await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
-    type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1,
-  });
-  await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
-    type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1,
-  });
+  const edits = parseEdits(raw);
+  if (edits.length === 0) {
+    return { error: 'No SEARCH/REPLACE blocks or DELETE FILE actions found' };
+  }
+  return { edits, validated: validateEdits(edits, allSourcePaths()) };
 }
 
-async function findClickableNodeId(wc, { selectors = [], textPattern, excludePattern }) {
-  const doc = await wc.debugger.sendCommand('DOM.getDocument', { depth: -1, pierce: true });
+// Preview the parsed reply as unified diffs without writing anything.
+ipcMain.handle('preview-edits', async (_e, raw) => {
+  try {
+    const parsed = parseValidateFromText(raw);
+    if (parsed.error) return { ok: false, error: parsed.error };
+    return previewEdits(parsed.validated.edits);
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
 
-  for (const sel of selectors) {
-    const { nodeIds } = await wc.debugger.sendCommand('DOM.querySelectorAll', {
-      nodeId: doc.root.nodeId,
-      selector: sel,
-    });
-    for (const nodeId of nodeIds || []) {
-      if (!(await isNodeVisible(wc, nodeId))) continue;
-      if (textPattern) {
-        const text = await getNodeText(wc, nodeId);
-        if (!text || !textPattern.test(text)) continue;
-        if (excludePattern && excludePattern.test(text)) continue;
+// Apply the parsed reply. Blocks are independent: valid ones apply even when
+// others fail, and the response enumerates what happened per block.
+ipcMain.handle('apply-edits-from-text', async (_e, raw) => {
+  try {
+    const parsed = parseValidateFromText(raw);
+    if (parsed.error) return { ok: false, error: parsed.error };
+
+    const validated = parsed.validated.edits;
+    const results = [];
+    for (const e of validated) {
+      if (!e.ok) {
+        results.push({ file: e.file, ok: false, error: e.error, action: e.action });
+        continue;
       }
-      return { nodeId, matched: sel };
+      results.push(applyOne(e));
     }
-  }
 
-  if (!textPattern) return { nodeId: null, matched: null };
-
-  const { nodeIds } = await wc.debugger.sendCommand('DOM.querySelectorAll', {
-    nodeId: doc.root.nodeId,
-    selector: '[role="menuitem"], [role="option"], [role="button"], button, [tabindex="0"], [tabindex="-1"]',
-  });
-
-  for (const nodeId of nodeIds || []) {
-    if (!(await isNodeVisible(wc, nodeId))) continue;
-    const text = await getNodeText(wc, nodeId);
-    if (text && textPattern.test(text) && !(excludePattern && excludePattern.test(text))) {
-      return { nodeId, matched: text.slice(0, 100) };
+    for (const r of results) if (r.ok) editSet.delete(r.absPath || r.file);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('edit-set-changed', Array.from(editSet));
     }
-  }
 
-  return { nodeId: null, matched: null };
-}
-
-async function describeNode(wc, nodeId) {
-  try {
-    const { node } = await wc.debugger.sendCommand('DOM.describeNode', { nodeId });
-    const attrs = {};
-    const raw = node.attributes || [];
-    for (let i = 0; i < raw.length; i += 2) attrs[raw[i]] = raw[i + 1];
-    return { nodeName: node.nodeName, backendNodeId: node.backendNodeId, attrs };
-  } catch (err) {
-    return { error: err.message };
-  }
-}
-
-async function isNodeVisible(wc, nodeId) {
-  try {
-    const { object } = await wc.debugger.sendCommand('DOM.resolveNode', { nodeId });
-    if (!object || !object.objectId) return false;
-    const { result } = await wc.debugger.sendCommand('Runtime.callFunctionOn', {
-      objectId: object.objectId,
-      functionDeclaration: `
-        function() {
-          const style = getComputedStyle(this);
-          const rect = this.getBoundingClientRect();
-          return (
-            style.display !== 'none' &&
-            style.visibility !== 'hidden' &&
-            parseFloat(style.opacity || '1') > 0 &&
-            rect.width > 0 &&
-            rect.height > 0
-          );
-        }
-      `,
-      returnByValue: true,
-    });
-    return Boolean(result.value);
-  } catch {
-    return false;
-  }
-}
-
-async function confirmAndDispatchInputEvents(wc, { backendNodeId, nodeId }, label = '') {
-  const resolveArgs = backendNodeId != null ? { backendNodeId } : { nodeId };
-  let objectId = null;
-  try {
-    const { object } = await wc.debugger.sendCommand('DOM.resolveNode', resolveArgs);
-    objectId = object && object.objectId;
-  } catch (err) {
-    return { resolved: false };
-  }
-  if (!objectId) return { resolved: false };
-
-  try {
-    const { result } = await wc.debugger.sendCommand('Runtime.callFunctionOn', {
-      objectId,
-      returnByValue: true,
-      functionDeclaration: `
-        function() {
-          const count = this.files ? this.files.length : 0;
-          const names = this.files ? Array.from(this.files).map(f => f.name) : [];
-          const tag = this.tagName;
-          const type = this.type || '';
-          const disabled = !!this.disabled;
-
-          let dispatched = false;
-          if (count > 0 && !disabled) {
-            try {
-              this.dispatchEvent(new Event('input', { bubbles: true }));
-              this.dispatchEvent(new Event('change', { bubbles: true }));
-              dispatched = true;
-            } catch (e) {
-              return { error: e.message, count, names, tag, type, disabled };
-            }
-          }
-          return { count, names, tag, type, disabled, dispatched };
-        }
-      `,
-    });
-    const info = (result && result.value) || {};
-    if (info.disabled) return { resolved: true, filesAttached: false, ...info };
-    return { resolved: true, filesAttached: true, ...info };
-  } catch (err) {
-    return { resolved: true, error: err.message };
-  }
-}
-
-async function getNodeText(wc, nodeId) {
-  try {
-    const { object } = await wc.debugger.sendCommand('DOM.resolveNode', { nodeId });
-    if (!object || !object.objectId) return '';
-    const { result } = await wc.debugger.sendCommand('Runtime.callFunctionOn', {
-      objectId: object.objectId,
-      functionDeclaration:
-        'function() { return ((this.innerText || this.textContent || "") + " " + (this.getAttribute("aria-label") || "")).toLowerCase(); }',
-      returnByValue: true,
-    });
-    return result.value || '';
-  } catch {
-    return '';
-  }
-}
-
-function waitForFileChooser(wc, timeoutMs = 8000) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timeout);
-      try { wc.debugger.removeListener('message', onMessage); } catch {}
+    const applied = results.filter((r) => r.ok).length;
+    const failed = results.length - applied;
+    return {
+      ok: failed === 0,
+      applied,
+      failed,
+      total: results.length,
+      results,
     };
-    const finish = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      fn(value);
-    };
-    const onMessage = (_event, method, params) => {
-      if (method !== 'Page.fileChooserOpened') return;
-      finish(resolve, params);
-    };
-    const timeout = setTimeout(() => {
-      finish(reject, new Error(`File chooser did not open within ${timeoutMs} ms`));
-    }, timeoutMs);
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
 
-    wc.debugger.on('message', onMessage);
-  });
+// Focus the active chat composer and insert the given text at the caret.
+// Mirrors the insertion logic in chat-preload.js, which cannot be reached from
+// the renderer because the chat view is a separate WebContentsView.
+function buildInsertIntoChatScript(text) {
+  const serialized = JSON.stringify(text);
+  return `(() => {
+    const text = ${serialized};
+    const isEditable = (el) => {
+      if (!el) return false;
+      if (el.tagName === 'TEXTAREA') return true;
+      if (el.tagName === 'INPUT' && el.type === 'text') return true;
+      return el.isContentEditable;
+    };
+    const candidates = Array.from(document.querySelectorAll(
+      'textarea, input[type="text"], [contenteditable="true"], [role="textbox"]'
+    )).filter((el) => isEditable(el) && el.offsetParent !== null);
+    if (candidates.length === 0) return { ok: false, error: 'No chat input found' };
+    const el = candidates[candidates.length - 1];
+    el.focus();
+
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      const setter = Object.getOwnPropertyDescriptor(el.constructor.prototype, 'value')?.set;
+      const joined = (el.value || '') + text;
+      if (setter) setter.call(el, joined); else el.value = joined;
+      el.setSelectionRange(joined.length, joined.length);
+    } else {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+      const ok = document.execCommand('insertText', false, text);
+      if (!ok) el.textContent = (el.textContent || '') + text;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true };
+  })()`;
 }
 
-ipcMain.handle('attach-file', async (event, filePath) => {
+ipcMain.handle('insert-into-chat', async (_e, text) => {
+  try {
+    if (typeof text !== 'string' || !text.trim()) {
+      return { ok: false, error: 'Nothing to insert' };
+    }
+    const view = chatViews.get(settings.activeService);
+    const wc = view && view.webContents;
+    if (!wc || wc.isDestroyed()) {
+      return { ok: false, error: 'Chat view not available' };
+    }
+    const res = await wc.executeJavaScript(buildInsertIntoChatScript(text), true);
+    return res && typeof res === 'object' ? res : { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+// ---------- IPC: CDP File Attachment (driver + adapter registry) ----------
+
+ipcMain.handle('attach-file', async (_event, payload) => {
+  // Backwards-compatible: callers may pass a bare path string or { filePath }.
+  const filePath = typeof payload === 'string' ? payload : payload && payload.filePath;
+
   if (!filePath) return { success: false, error: 'No file path supplied' };
 
-  // Target the ACTIVE CHAT VIEW, not the UI renderer that sent the IPC
   const view = chatViews.get(settings.activeService);
   const wc = view && view.webContents;
   if (!wc || wc.isDestroyed()) {
     return { success: false, error: 'Chat view not available' };
   }
 
-  const service = settings.activeService; // 'deepseek' | 'gemini'
-
-  try {
-    await fs.promises.access(filePath, fs.constants.R_OK);
-  } catch (err) {
-    return { success: false, error: `File is not readable: ${filePath} (${err.message})` };
-  }
-
-  try {
-    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
-  } catch (err) {
-    return { success: false, error: `Debugger attach failed: ${err.message}` };
-  }
-
-  try {
-    await wc.debugger.sendCommand('DOM.enable');
-    await wc.debugger.sendCommand('Runtime.enable');
-    await wc.debugger.sendCommand('Page.enable');
-
-    if (service === 'deepseek') {
-      const doc = await wc.debugger.sendCommand('DOM.getDocument', { depth: -1, pierce: true });
-      if (!doc || !doc.root) return { success: false, error: 'DOM.getDocument returned no root' };
-
-      const { nodeIds } = await wc.debugger.sendCommand('DOM.querySelectorAll', {
-        nodeId: doc.root.nodeId,
-        selector: 'input[type="file"]',
-      });
-
-      if (!nodeIds || nodeIds.length === 0) {
-        return { success: false, error: 'DeepSeek file input was not found' };
-      }
-
-      for (const nodeId of nodeIds) {
-        const desc = await describeNode(wc, nodeId);
-        let backendNodeId = desc.backendNodeId;
-        if (!backendNodeId) continue;
-
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          try {
-            await wc.debugger.sendCommand('DOM.setFileInputFiles', { files: [filePath], backendNodeId });
-            await new Promise((r) => setTimeout(r, 120));
-            const confirm = await confirmAndDispatchInputEvents(wc, { backendNodeId }, ` deepseek#${attempt}`);
-
-            if (confirm.resolved && confirm.filesAttached) {
-              return { success: true, method: 'deepseek-direct', files: confirm.names };
-            }
-            break;
-          } catch (err) {
-            if (attempt === 1) {
-              const doc2 = await wc.debugger.sendCommand('DOM.getDocument', { depth: -1, pierce: true });
-              const { nodeIds: fresh } = await wc.debugger.sendCommand('DOM.querySelectorAll', {
-                nodeId: doc2.root.nodeId, selector: 'input[type="file"]',
-              });
-              if (fresh && fresh.length > 0) {
-                const freshDesc = await describeNode(wc, fresh[0]);
-                if (freshDesc.backendNodeId) {
-                  backendNodeId = freshDesc.backendNodeId;
-                  continue;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      return { success: false, error: 'DeepSeek file input was found, but file could not be attached' };
-    }
-
-    if (service === 'gemini') {
-      await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
-      const chooserPromise = waitForFileChooser(wc, 8000);
-      chooserPromise.catch(() => {});
-
-      const { nodeId: attachNodeId } = await findClickableNodeId(wc, {
-        selectors: [
-          'button[aria-label*="add" i]', 'button[aria-label*="attach" i]',
-          'button[aria-label*="upload" i]', 'button[aria-label*="insert" i]',
-          '[role="button"][aria-label*="add" i]', '[role="button"][aria-label*="attach" i]',
-        ],
-        textPattern: /^(?:\+|\s*(?:add|attach|upload|insert)\b[\s\S]*)$/i,
-      });
-
-      if (!attachNodeId) {
-        await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
-        return { success: false, error: 'Gemini attachment (+) button was not found' };
-      }
-
-      await dispatchTrustedClick(wc, attachNodeId);
-
-      const menuStart = Date.now();
-      let menuNodeId = null;
-      let menuMatched = null;
-
-      while (Date.now() - menuStart < 3000) {
-        const result = await findClickableNodeId(wc, {
-          selectors: [],
-          textPattern: /upload\s+files?|upload\s+from\s+(?:computer|device)|from\s+(?:computer|device)|choose\s+files?/i,
-          excludePattern: /drive|google\s+photos|photo|image|camera/i,
-        });
-
-        if (result.nodeId) {
-          menuNodeId = result.nodeId;
-          menuMatched = result.matched;
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 75));
-      }
-
-      if (!menuNodeId) {
-        await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
-        return { success: false, error: 'Gemini attachment menu opened, but "Upload files" was not found' };
-      }
-
-      await dispatchTrustedClick(wc, menuNodeId);
-      let chooserParams;
-      try {
-        chooserParams = await chooserPromise;
-      } catch (err) {
-        return { success: false, error: 'Gemini "Upload files" was clicked, but no file chooser opened' };
-      }
-
-      if (!chooserParams || !chooserParams.backendNodeId) {
-        return { success: false, error: 'Gemini opened a file chooser, but no target input was provided' };
-      }
-
-      await wc.debugger.sendCommand('DOM.setFileInputFiles', {
-        files: [filePath],
-        backendNodeId: chooserParams.backendNodeId,
-      });
-
-      await new Promise((r) => setTimeout(r, 50));
-      const confirm = await confirmAndDispatchInputEvents(wc, { backendNodeId: chooserParams.backendNodeId }, ' gemini');
-
-      if (!confirm.resolved || confirm.filesAttached === false) {
-        return { success: false, error: 'File attachment verification failed on Gemini input' };
-      }
-
-      await new Promise((r) => setTimeout(r, 400));
-      return { success: true, method: 'gemini-menu', menu: menuMatched, files: confirm.names };
-    }
-
-    return { success: false, error: `Unsupported chat service: ${service}` };
-  } catch (err) {
-    return { success: false, error: err.message || String(err) };
-  } finally {
-    await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
-  }
+  return attachFileToService(wc, settings.activeService, filePath);
 });
 
-// ---------- IPC: Workspace Management ----------
+// ---------- IPC: Sources & File Selection ----------
 
-ipcMain.handle('get-workspaces', () => settings.workspaces || []);
-
-ipcMain.handle('add-workspace', async () => {
-  if (!mainWindow) return settings.workspaces;
-  const result = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openDirectory'],
-    title: 'Select a workspace folder',
+function sourcesPayload() {
+  return (settings.sources || []).map((s) => {
+    const files = fileIndexer.index.filter((f) => sourceFilePath(f.path, [s.path]));
+    return {
+      path: s.path,
+      enabled: s.enabled !== false,
+      label: s.label || null,
+      fileCount: files.length,
+      pinnedCount: files.filter((f) => f.pinned).length,
+    };
   });
+}
 
-  if (result.canceled || result.filePaths.length === 0) {
-    return settings.workspaces;
-  }
-
-  const newPath = path.resolve(result.filePaths[0]);
-  if (!settings.workspaces.includes(newPath)) {
-    settings.workspaces.push(newPath);
-    saveSettings();
-    fileIndexer.setWorkspaces(settings.workspaces);
-    await fileIndexer.buildIndex();
-    fileIndexer.startWatching();
-    broadcastIndexUpdate(fileIndexer.index.length); 
-  }
-  return settings.workspaces;
-});
-
-ipcMain.handle('remove-workspace', async (event, workspacePath) => {
-  const targetPath = path.resolve(workspacePath);
-  settings.workspaces = settings.workspaces.filter((p) => p !== targetPath);
-  saveSettings();
-  fileIndexer.setWorkspaces(settings.workspaces);
+async function rebuildAndBroadcast() {
+  fileIndexer.setSources(settings.sources || []);
+  fileIndexer.setFileSelection({
+    disabledPaths: settings.disabledPaths || [],
+    pinnedFiles: settings.pinnedFiles || [],
+  });
   await fileIndexer.buildIndex();
   fileIndexer.startWatching();
   broadcastIndexUpdate(fileIndexer.index.length);
-  return settings.workspaces;
+}
+
+async function addSourceFromDialog() {
+  if (!mainWindow) return false;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openDirectory'],
+    title: 'Select a folder to index',
+  });
+
+  if (result.canceled || result.filePaths.length === 0) return false;
+
+  const newPath = path.resolve(result.filePaths[0]);
+  if (settings.sources.some((s) => s.path === newPath)) return false;
+  settings.sources.push({ path: newPath, enabled: true, label: null });
+  saveSettings();
+  await rebuildAndBroadcast();
+  return true;
+}
+
+function pruneSourceState(targetPath) {
+  const under = (p) => {
+    const rel = path.relative(targetPath, p);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  settings.disabledPaths = (settings.disabledPaths || []).filter((p) => !under(p));
+  settings.pinnedFiles = (settings.pinnedFiles || []).filter((p) => !under(p));
+}
+
+async function removeSourceInternal(sourcePath) {
+  const targetPath = path.resolve(sourcePath);
+  const before = settings.sources.length;
+  settings.sources = settings.sources.filter((s) => s.path !== targetPath);
+  if (settings.sources.length === before) return false;
+  pruneSourceState(targetPath);
+  saveSettings();
+  await rebuildAndBroadcast();
+  return true;
+}
+
+ipcMain.handle('get-sources', () => sourcesPayload());
+
+ipcMain.handle('add-source', async () => {
+  await addSourceFromDialog();
+  return sourcesPayload();
+});
+
+ipcMain.handle('remove-source', async (_e, sourcePath) => {
+  await removeSourceInternal(sourcePath);
+  return sourcesPayload();
+});
+
+ipcMain.handle('set-source-enabled', async (_e, sourcePath, enabled) => {
+  const target = (settings.sources || []).find((s) => s.path === path.resolve(sourcePath));
+  if (target) {
+    target.enabled = Boolean(enabled);
+    saveSettings();
+    await rebuildAndBroadcast();
+  }
+  return sourcesPayload();
+});
+
+ipcMain.handle('list-source-files', async (_e, sourcePath) => {
+  const target = path.resolve(sourcePath || '');
+  const source = (settings.sources || []).find((s) => s.path === target);
+  if (!source) return [];
+  return fileIndexer.scanDirectory(target);
+});
+
+ipcMain.handle('set-path-enabled', async (_e, filePath, enabled) => {
+  const abs = path.resolve(filePath || '');
+  if (!filePath || !sourceFilePath(abs)) return sourcesPayload();
+  const set = new Set(settings.disabledPaths || []);
+  if (enabled) {
+    for (const p of Array.from(set)) {
+      if (p === abs) set.delete(p);
+    }
+  } else {
+    set.add(abs);
+  }
+  settings.disabledPaths = Array.from(set);
+  saveSettings();
+  await rebuildAndBroadcast();
+  return sourcesPayload();
+});
+
+ipcMain.handle('set-file-pinned', (_e, filePath, pinned) => {
+  const abs = path.resolve(filePath || '');
+  if (!filePath || !sourceFilePath(abs)) return settings.pinnedFiles || [];
+  const set = new Set(settings.pinnedFiles || []);
+  if (pinned) set.add(abs);
+  else set.delete(abs);
+  settings.pinnedFiles = Array.from(set);
+  saveSettings();
+  fileIndexer.setFileSelection({ pinnedFiles: settings.pinnedFiles });
+  broadcastIndexUpdate(fileIndexer.index.length);
+  return settings.pinnedFiles;
 });
 
 ipcMain.handle('get-index-size', () => fileIndexer.index.length);
 
+ipcMain.handle('list-indexed-files', () => {
+  return fileIndexer.index
+    .slice()
+    .sort((a, b) => a.relPath.localeCompare(b.relPath))
+    .map((f) => ({
+      path: f.path,
+      relPath: f.relPath,
+      isText: f.isText,
+      pinned: Boolean(f.pinned),
+    }));
+});
+
+// Legacy "workspace" wording: thin shims so older callers keep working.
+ipcMain.handle('get-workspaces', () => allSourcePaths());
+
+ipcMain.handle('add-workspace', async () => {
+  await addSourceFromDialog();
+  return allSourcePaths();
+});
+
+ipcMain.handle('remove-workspace', async (_e, workspacePath) => {
+  await removeSourceInternal(workspacePath);
+  return allSourcePaths();
+});
+
 // ---------- IPC: Service Switching ----------
 
 ipcMain.handle('switch-service', async (_e, service) => {
-  const target = service === 'gemini' ? 'gemini' : 'deepseek';
+  if (!CHAT_URLS[service]) {
+    return { success: false, error: `Unknown service: ${service}` };
+  }
+  const target = service;
   if (target === settings.activeService) return { success: true, activeService: target };
 
-  settings.activeService = target;
-  saveSettings();
-
-  getOrCreateChatView(target);
-  chatView = chatViews.get(target);
-  layoutChatViews();
+  setActiveService(target);
 
   return { success: true, activeService: target };
 });
 
 ipcMain.handle('get-active-service-setting', () => settings.activeService);
 
+// ---------- IPC: Quick bar (new chat + recent conversations) ----------
 
-ipcMain.handle('get-active-service', (event) => getActiveService(event.sender));
+ipcMain.handle('get-recent-conversations', (_e, serviceArg) => {
+  const service = CHAT_URLS[serviceArg] ? serviceArg : settings.activeService;
+  return recentConversationsFor(service);
+});
+
+ipcMain.handle('open-conversation', async (_e, payload = {}) => {
+  const { url } = payload;
+  const requested = payload.service;
+  const service = CHAT_URLS[requested] ? requested : settings.activeService;
+
+  // Only ever navigate to a URL that really is a conversation for this
+  // service; never let the renderer point the view at an arbitrary page.
+  if (!matchConversation(service, url)) {
+    return { success: false, error: 'Not a valid conversation URL' };
+  }
+  if (service !== settings.activeService) setActiveService(service);
+
+  const view = chatViews.get(service);
+  const wc = view && view.webContents;
+  if (!wc || (wc.isDestroyed && wc.isDestroyed())) {
+    return { success: false, error: 'Chat view unavailable' };
+  }
+  await wc.loadURL(url);
+  return { success: true, service, url };
+});
+
+ipcMain.handle('new-chat', async (_e, serviceArg) => {
+  const service = CHAT_URLS[serviceArg] ? serviceArg : settings.activeService;
+  if (service !== settings.activeService) setActiveService(service);
+
+  const view = chatViews.get(service);
+  const wc = view && view.webContents;
+  if (!wc || (wc.isDestroyed && wc.isDestroyed())) {
+    return { success: false, error: 'Chat view unavailable' };
+  }
+
+  // Some services (Gemini) only start a new chat through an in-page shortcut;
+  // navigating to the base URL just reopens the previous conversation.
+  const shortcut = newChatShortcut(service);
+  if (shortcut && typeof wc.sendInputEvent === 'function') {
+    if (typeof wc.focus === 'function') wc.focus();
+    const key = { keyCode: shortcut.keyCode, modifiers: shortcut.modifiers };
+    wc.sendInputEvent({ type: 'keyDown', ...key });
+    wc.sendInputEvent({ type: 'keyUp', ...key });
+    return { success: true, service, mode: 'shortcut' };
+  }
+
+  const url = newChatUrl(service);
+  if (!url) return { success: false, error: `No new-chat URL for ${service}` };
+  await wc.loadURL(url);
+  return { success: true, service, mode: 'url', url };
+});
+
+
+ipcMain.handle('get-active-service', (event) => activeServiceForWebContents(event.sender));
 
 ipcMain.handle('set-chat-visible', (event, visible) => {
   setChatViewVisible(Boolean(visible));
   return true;
 });
 
+ipcMain.handle('set-side-panel-visible', (event, visible) => {
+  sidePanelVisible = Boolean(visible);
+  layoutChatViews({ nudge: true });
+  return true;
+});
+
+ipcMain.handle('set-side-panel-width', (event, width, persist = true) => {
+  const { width: winWidth } = mainWindow ? mainWindow.getContentBounds() : { width: 1280 };
+  settings.sidePanelWidth = clampSidePanelWidth(width, winWidth);
+  if (persist) saveSettings();
+  layoutChatViews({ nudge: true });
+  return settings.sidePanelWidth;
+});
+
+ipcMain.handle('get-side-panel-width', () => {
+  const { width } = mainWindow ? mainWindow.getContentBounds() : { width: 1280 };
+  return sidePanelWidthFor(settings.sidePanelWidth, width);
+});
+
+// ---------- IPC: Terminal ----------
+
+function sendToTerminal(channel, payload) {
+  if (!terminalView || terminalView.webContents.isDestroyed()) return;
+  terminalView.webContents.send(channel, payload);
+}
+
+ipcMain.handle('terminal-get-state', () => terminalState());
+
+ipcMain.handle('terminal-set-open', (_e, open) => setTerminalOpen(open));
+
+ipcMain.handle('terminal-set-height', (_e, height, persist = true) => {
+  const { height: winHeight } = mainWindow
+    ? mainWindow.getContentBounds()
+    : { height: 860 };
+  settings.terminalHeight = clampTerminalHeight(height, winHeight);
+  if (persist) saveSettings();
+  layoutTerminalView();
+  pushTerminalState();
+  return settings.terminalHeight;
+});
+
+ipcMain.handle('terminal-run', (_e, payload = {}) => {
+  if (!terminalView) createTerminalView();
+  const result = terminalRunner.run(payload.command, {
+    cwd: terminalCwd(),
+    onData: (stream, data) => sendToTerminal('terminal-output', { stream, data }),
+    onExit: (info) => {
+      sendToTerminal('terminal-exit', info);
+      pushTerminalState();
+    },
+  });
+  if (result.ok) pushTerminalState();
+  return result;
+});
+
+ipcMain.handle('terminal-kill', () => {
+  const killed = terminalRunner.kill();
+  pushTerminalState();
+  return killed;
+});
+
+ipcMain.handle('save-credentials', (_e, { service, email, password }) => {
+  if (!safeStorage.isEncryptionAvailable()) {
+    return { ok: false, error: 'OS keychain unavailable; refusing to save plaintext.' };
+  }
+  if (!service || !email || !password) return { ok: false, error: 'Missing fields' };
+  const creds = loadCreds();
+  creds[service] = { email, password };
+  saveCreds(creds);
+  return { ok: true };
+});
+
+ipcMain.handle('clear-credentials', (_e, service) => {
+  const creds = loadCreds();
+  if (service) delete creds[service]; else credsCache = {};
+  saveCreds(credsCache);
+  return { ok: true };
+});
+
+ipcMain.handle('has-credentials', (_e, service) => {
+  const c = loadCreds()[service];
+  return Boolean(c && c.email);
+});
+
+ipcMain.on('chat-credentials-captured', async (_e, { service, email, password }) => {
+  if (!service || !email || !password) return;
+
+  const creds = loadCreds();
+  const prev = creds[service] || {};
+  // Don't nag: skip if already saved unchanged, or the user chose "Never".
+  if (prev.never) return;
+  if (prev.email === email && prev.password === password) return;
+  if (savePromptOpen) return;
+
+  if (!safeStorage.isEncryptionAvailable()) {
+    console.warn('[creds] safeStorage unavailable; not offering to save.');
+    return;
+  }
+
+  const label = SERVICE_LABELS[service] || service;
+  const opts = {
+    type: 'question',
+    buttons: ['Save', 'Never', 'Not now'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+    title: 'Save password?',
+    message: `Save password for ${label}?`,
+    detail:
+      `Username: ${email}\n\n` +
+      'Aide will store it encrypted on this computer and fill it in next time.',
+  };
+
+  savePromptOpen = true;
+  try {
+    const { response } =
+      mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showMessageBox(mainWindow, opts)
+        : await dialog.showMessageBox(opts);
+
+    if (response === 0) {
+      const next = loadCreds();
+      next[service] = { email, password };
+      saveCreds(next);
+      console.log('[creds] saved credentials for', service);
+    } else if (response === 1) {
+      const next = loadCreds();
+      next[service] = { never: true };
+      saveCreds(next);
+      console.log('[creds] will not save credentials for', service);
+    }
+  } catch (err) {
+    console.warn('[creds] save prompt failed:', err);
+  } finally {
+    savePromptOpen = false;
+  }
+});
+
+ipcMain.handle('autofill-active', async () => {
+  const wc = chatViews.get(settings.activeService)?.webContents;
+  if (!wc || wc.isDestroyed()) return { ok: false, error: 'No active view' };
+  await tryAutofill(settings.activeService, wc);
+  return { ok: true };
+});
+
 // ---------- App Lifecycle ----------
 
+// Read/write observation surface used only by the Playwright E2E suite. Gated
+// behind AIDE_TEST so it never exists in a normal run.
+if (TEST_MODE) {
+  global.__aideTestHooks = {
+    recents: (service) => recentConversationsFor(service || settings.activeService),
+    recordNavigation: (service, url) => {
+      recordConversation(service, url);
+      return recentConversationsFor(service);
+    },
+    state: () => ({
+      chatVisible,
+      sidePanelVisible,
+      activeService: settings.activeService,
+      chatServices: [...chatViews.keys()],
+      bounds: Object.fromEntries(
+        [...chatViews]
+          .filter(([, v]) => !v.webContents.isDestroyed())
+          .map(([s, v]) => [s, v.getBounds()])
+      ),
+      terminalOpen,
+      terminalBounds:
+        terminalView &&
+        !terminalView.webContents.isDestroyed() &&
+        typeof terminalView.getBounds === 'function'
+          ? terminalView.getBounds()
+          : null,
+    }),
+    nonces: () => Object.fromEntries(chatViewNonces),
+    fixtures: () => CHAT_URLS,
+    resize: (width, height) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      mainWindow.setContentSize(width, height);
+      return true;
+    },
+    attach: (service, filePath) => {
+      const v = chatViews.get(service);
+      if (!v || v.webContents.isDestroyed()) {
+        return Promise.resolve({ success: false, error: 'Chat view not available' });
+      }
+      return attachFileToService(v.webContents, service, filePath);
+    },
+    evalChat: (service, expression) => {
+      const v = chatViews.get(service);
+      if (!v || v.webContents.isDestroyed()) return Promise.resolve(null);
+      return v.webContents.executeJavaScript(expression, true).catch(() => null);
+    },
+    postToChat: (service, payload) => {
+      const v = chatViews.get(service);
+      if (!v || v.webContents.isDestroyed()) return Promise.resolve(false);
+      return v.webContents.executeJavaScript(
+        `window.postMessage(${JSON.stringify(payload)}, '*'); true;`
+      );
+    },
+  };
+}
+
 app.whenReady().then(() => {
+  if (process.platform === 'linux') {
+    try {
+      const backend = safeStorage.getSelectedStorageBackend?.();
+      if (backend === 'basic_text') {
+        console.warn(
+          '[creds] No OS keyring detected; safeStorage is using the weak ' +
+            '"basic_text" backend. Saved credentials are only weakly encrypted.'
+        );
+      }
+    } catch {}
+  }
+
   createWindow();
   initIndexer();
 

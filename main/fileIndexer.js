@@ -25,6 +25,9 @@ const IGNORE_PATTERNS = [
   /target\/debug/,
   /target\/release/,
   /\.DS_Store/,
+  // Aide's own SEARCH/REPLACE restore points must never be indexed or offered
+  // as `/` mentions.
+  /\.Aide-[\w.-]*\.bak$/,
 ];
 
 const TEXT_EXTENSIONS = new Set([
@@ -41,34 +44,90 @@ const TEXT_EXTENSIONS = new Set([
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB
 
+function isUnder(parent, child) {
+  if (parent === child) return true;
+  const rel = path.relative(parent, child);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 class FileIndexer extends EventEmitter{
   constructor() {
     super();
+    this.sources = [];
+    // Kept in sync with the source paths for backwards compatibility with
+    // callers that only ever think in terms of directory roots.
     this.workspaces = [];
+    this.disabledPaths = new Set();
+    this.pinnedFiles = new Set();
     this.index = [];
     this.watchers = [];
     this.onUpdate = null;
   }
 
-  setWorkspaces(paths) {
-    this.workspaces = (paths || []).filter((p) => {
+  setSources(sources) {
+    const next = [];
+    for (const src of sources || []) {
+      const p = typeof src === 'string' ? src : src && src.path;
+      if (!p) continue;
+      const abs = path.resolve(p);
+      let stat;
       try {
-        return fs.statSync(p).isDirectory();
+        stat = fs.statSync(abs);
       } catch {
-        return false;
+        continue;
       }
-    });
+      if (!stat.isDirectory()) continue;
+      next.push({ path: abs, enabled: src && src.enabled === false ? false : true });
+    }
+    this.sources = next;
+    this.workspaces = next.map((s) => s.path);
+  }
+
+  // Backwards-compatible alias: a plain list of roots is treated as enabled.
+  setWorkspaces(paths) {
+    this.setSources((paths || []).map((p) => ({ path: p, enabled: true })));
+  }
+
+  setFileSelection({ disabledPaths, pinnedFiles } = {}) {
+    if (Array.isArray(disabledPaths)) {
+      this.disabledPaths = new Set(disabledPaths.map((p) => path.resolve(p)));
+    }
+    if (Array.isArray(pinnedFiles)) {
+      this.pinnedFiles = new Set(pinnedFiles.map((p) => path.resolve(p)));
+    }
+    for (const f of this.index) {
+      f.pinned = this.pinnedFiles.has(f.path);
+    }
+    this._notifyUpdate();
+  }
+
+  isDisabled(absPath) {
+    const abs = path.resolve(absPath);
+    for (const d of this.disabledPaths) {
+      if (isUnder(d, abs)) return true;
+    }
+    return false;
+  }
+
+  enabledRoots() {
+    return this.sources.filter((s) => s.enabled).map((s) => s.path);
   }
 
   async buildIndex() {
     this.index = [];
-    for (const root of this.workspaces) {
+    for (const root of this.enabledRoots()) {
       await this._walk(root, root);
     }
     this._notifyUpdate();
   }
 
   async _walk(dir, root) {
+    await this._walkDir(dir, root, (rec) => {
+      if (!this.isDisabled(rec.path)) this.index.push(rec);
+    });
+  }
+
+  async _walkDir(dir, root, onFile) {
     let entries;
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -81,19 +140,20 @@ class FileIndexer extends EventEmitter{
       if (IGNORE_PATTERNS.some((p) => p.test(fullPath))) continue;
 
       if (entry.isDirectory()) {
-        await this._walk(fullPath, root);
+        await this._walkDir(fullPath, root, onFile);
       } else if (entry.isFile()) {
         try {
           const stat = await fs.promises.stat(fullPath);
           if (stat.size > MAX_FILE_SIZE) continue;
           const ext = path.extname(entry.name).toLowerCase();
-          this.index.push({
+          onFile({
             path: fullPath,
             relPath: path.relative(root, fullPath),
             root,
             size: stat.size,
             mtime: stat.mtimeMs,
             isText: TEXT_EXTENSIONS.has(ext),
+            pinned: this.pinnedFiles.has(fullPath),
           });
         } catch {
           // ignore unreadable files
@@ -102,9 +162,20 @@ class FileIndexer extends EventEmitter{
     }
   }
 
+  // On-demand directory listing for the sources tree. Unlike buildIndex this
+  // includes disabled files (flagged) so the UI can render unchecked rows.
+  async scanDirectory(root) {
+    const out = [];
+    await this._walkDir(root, root, (rec) => {
+      out.push({ ...rec, enabled: !this.isDisabled(rec.path) });
+    });
+    out.sort((a, b) => a.relPath.localeCompare(b.relPath));
+    return out;
+  }
+
   startWatching() {
     this.stopWatching();
-    for (const root of this.workspaces) {
+    for (const root of this.enabledRoots()) {
       const watcher = chokidar.watch(root, {
         ignored: (p) => IGNORE_PATTERNS.some((pattern) => pattern.test(p)),
         ignoreInitial: true,
@@ -116,15 +187,15 @@ class FileIndexer extends EventEmitter{
         },
       });
 
-      watcher.on('add', (p) => { 
+      watcher.on('add', (p) => {
         this._onFileAdded(p, root);
         this.emit('index-updated', this.index.length);
         });
-      watcher.on('unlink', (p) => { 
-        this._onFileRemoved(p),   
+      watcher.on('unlink', (p) => {
+        this._onFileRemoved(p),
         this.emit('index-updated', this.index.length);
 });
-      watcher.on('change', (p) => { 
+      watcher.on('change', (p) => {
         this._onFileChanged(p),
         this.emit('index-updated', this.index.length)
 });
@@ -144,6 +215,7 @@ class FileIndexer extends EventEmitter{
 
   async _onFileAdded(fullPath, root) {
     if (IGNORE_PATTERNS.some((p) => p.test(fullPath))) return;
+    if (this.isDisabled(fullPath)) return;
     try {
       const stat = await fs.promises.stat(fullPath);
       if (!stat.isFile() || stat.size > MAX_FILE_SIZE) return;
@@ -157,6 +229,7 @@ class FileIndexer extends EventEmitter{
         size: stat.size,
         mtime: stat.mtimeMs,
         isText: TEXT_EXTENSIONS.has(ext),
+        pinned: this.pinnedFiles.has(fullPath),
       });
       this._notifyUpdate();
     } catch {}
@@ -180,10 +253,16 @@ class FileIndexer extends EventEmitter{
   }
 
   search(query, limit = 30) {
+    const pinned = this.pinnedFiles;
     if (!query) {
       return this.index
         .slice()
-        .sort((a, b) => b.mtime - a.mtime)
+        .sort((a, b) => {
+          const ap = pinned.has(a.path) ? 1 : 0;
+          const bp = pinned.has(b.path) ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          return b.mtime - a.mtime;
+        })
         .slice(0, limit);
     }
 
@@ -208,7 +287,12 @@ class FileIndexer extends EventEmitter{
     }
 
     return scored
-      .sort((a, b) => b.score - a.score)
+      .sort((a, b) => {
+        const ap = pinned.has(a.file.path) ? 1 : 0;
+        const bp = pinned.has(b.file.path) ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        return b.score - a.score;
+      })
       .slice(0, limit)
       .map((s) => s.file);
   }

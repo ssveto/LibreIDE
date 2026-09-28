@@ -1,2 +1,12 @@
 node_modules
 dist
+ui/editor.bundle.js
+coverage
+playwright-report
+test-results
+.tmp-test-data
+
+AGENTS.md
+
+test-results
+playwright-report

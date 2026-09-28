@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Aide Terminal</title>
+  <link rel="stylesheet" href="terminal.css" />
+  <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';">
+</head>
+<body class="collapsed">
+  <!-- Collapsed: floating launcher button. -->
+  <button id="fab" class="fab" type="button" title="Open terminal" aria-label="Open terminal">
+    <span class="fab-glyph">&gt;_</span>
+  </button>
+
+  <!-- Expanded: command-runner panel. -->
+  <section id="panel" class="panel">
+    <div id="resizer" class="resizer" title="Drag to resize"></div>
+
+    <header class="term-header">
+      <span class="term-title">Terminal</span>
+      <span id="cwd" class="term-cwd" title="Working directory"></span>
+      <span id="status" class="term-status"></span>
+      <span class="term-spacer"></span>
+      <button id="clearBtn" class="term-icon-btn" type="button" title="Clear output">Clear</button>
+      <button id="killBtn" class="term-icon-btn hidden" type="button" title="Stop running command (Ctrl+C)">Stop</button>
+      <button id="collapseBtn" class="term-icon-btn" type="button" title="Collapse terminal">▾</button>
+    </header>
+
+    <div id="output" class="term-output" role="log" aria-live="polite"></div>
+
+    <form id="inputRow" class="term-input-row" autocomplete="off">
+      <span class="term-prompt">$</span>
+      <input id="input" class="term-input" type="text" spellcheck="false"
+             autocomplete="off" placeholder="Type a command and press Enter…" />
+      <button id="runBtn" class="term-run-btn" type="submit">Run</button>
+    </form>
+  </section>
+
+  <script src="terminal.js"></script>
+</body>
+</html>

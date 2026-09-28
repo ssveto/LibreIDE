@@ -1,0 +1,134 @@
+const { _electron: electron } = require('@playwright/test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+const ELECTRON_BIN = require('electron');
+
+function makeWorkspace() {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-e2e-ws-'));
+  fs.writeFileSync(path.join(ws, 'alpha.js'), 'export const needle = 1;\nconst keep = true;\n');
+  fs.writeFileSync(path.join(ws, 'notes.md'), '# Notes\n\nneedle in a haystack\n');
+  fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'src', 'util.js'), 'export function util() { return needle; }\n');
+  return ws;
+}
+
+const launchArgs = () => [ROOT, '--disable-gpu', '--no-sandbox'];
+
+async function firstRendererWindow(app, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const found = app.windows().find((p) => p.url().includes('/ui/index.html'));
+    if (found) return found;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`renderer window not found; windows = ${app.windows().map((p) => p.url())}`);
+}
+
+async function launchApp(opts = {}) {
+  const userData = opts.userData || fs.mkdtempSync(path.join(os.tmpdir(), 'aide-e2e-user-'));
+  const workspace = opts.workspace || makeWorkspace();
+
+  const app = await electron.launch({
+    args: launchArgs(),
+    env: {
+      ...process.env,
+      AIDE_TEST: '1',
+      AIDE_USER_DATA_DIR: userData,
+    },
+  });
+
+  // A WebContentsView (chat fixture) can finish loading before the renderer's
+  // BrowserWindow, so `firstWindow()` is not reliably the shell UI. Pick the
+  // window that actually serves ui/index.html.
+  const window = await firstRendererWindow(app);
+  await window.waitForLoadState('domcontentloaded');
+  // The renderer's init() awaits a few IPC calls; give it a tick.
+  try {
+    await window.waitForSelector('#toolbar', { timeout: 15000 });
+  } catch (err) {
+    const urls = app.windows().map((p) => p.url());
+    console.error('[launchApp] toolbar wait failed; windows =', urls);
+    throw err;
+  }
+
+  const info = {
+    app,
+    window,
+    userData,
+    workspace,
+    ownsWorkspace: !opts.workspace,
+
+    state: () => app.evaluate(() => global.__aideTestHooks.state()),
+    nonces: () => app.evaluate(() => global.__aideTestHooks.nonces()),
+    recordNavigation: (service, url) =>
+      app.evaluate(
+        (_e, [s, u]) => global.__aideTestHooks.recordNavigation(s, u),
+        [service, url]
+      ),
+    evalChat: (service, expr) =>
+      app.evaluate((_e, [s, x]) => global.__aideTestHooks.evalChat(s, x), [service, expr]),
+    postToChat: (service, payload) =>
+      app.evaluate((_e, [s, p]) => global.__aideTestHooks.postToChat(s, p), [service, payload]),
+    attach: (service, filePath) =>
+      app.evaluate((_e, [s, f]) => global.__aideTestHooks.attach(s, f), [service, filePath]),
+    resize: (width, height) =>
+      app.evaluate((_e, [w, h]) => global.__aideTestHooks.resize(w, h), [width, height]),
+    setOpenDialog: (filePaths) =>
+      app.evaluate(({ dialog }, paths) => {
+        dialog.showOpenDialog = async () => ({
+          canceled: paths.length === 0,
+          filePaths: paths,
+        });
+      }, filePaths),
+    setMessageBox: (response) =>
+      app.evaluate(({ dialog }, r) => {
+        dialog.showMessageBox = async () => ({ response: r });
+      }, response),
+
+    readSettings: () =>
+      JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8')),
+
+    async waitForIndex(min = 1, timeout = 8000) {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        const count = await window.evaluate(() => window.api.getIndexSize());
+        if (count >= min) return count;
+        await window.waitForTimeout(100);
+      }
+      throw new Error(`index did not reach ${min}`);
+    },
+
+    async close() {
+      try { await app.close(); } catch {}
+      try { fs.rmSync(userData, { recursive: true, force: true }); } catch {}
+      if (!opts.workspace) {
+        try { fs.rmSync(workspace, { recursive: true, force: true }); } catch {}
+      }
+    },
+  };
+
+  return info;
+}
+
+// Spawn a second copy of the app against an existing userData dir to exercise
+// the single-instance lock. Resolves with the exit code.
+function spawnSecondInstance(userData, timeout = 10000) {
+  const { spawn } = require('node:child_process');
+  return new Promise((resolve, reject) => {
+    const child = spawn(ELECTRON_BIN, launchArgs(), {
+      env: { ...process.env, AIDE_TEST: '1', AIDE_USER_DATA_DIR: userData },
+      stdio: 'ignore',
+    });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      reject(new Error('second instance did not exit within timeout'));
+    }, timeout);
+    child.on('exit', (code) => { clearTimeout(timer); resolve(code); });
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+  });
+}
+
+module.exports = { launchApp, spawnSecondInstance, makeWorkspace, ROOT };
