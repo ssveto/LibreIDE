@@ -9,6 +9,9 @@
     kimi: document.getElementById('btnKimi'),
     claude: document.getElementById('btnClaude'),
     chatgpt: document.getElementById('btnChatgpt'),
+    qwen: document.getElementById('btnQwen'),
+    mistral: document.getElementById('btnMistral'),
+    minimax: document.getElementById('btnMinimax'),
   };
   const sourcesBtn = document.getElementById('sourcesBtn');
   const sourcesPanel = document.getElementById('sourcesPanel');
@@ -44,6 +47,16 @@
   const closeEditOverlayBtn = document.getElementById('closeEditOverlayBtn');
   const editModeToggle    = document.getElementById('editModeToggle');
   const editPromptText    = document.getElementById('editPromptText');
+  const editPromptSelect  = document.getElementById('editPromptSelect');
+  const editPromptUpdateBtn = document.getElementById('editPromptUpdateBtn');
+  const editPromptSaveAsBtn = document.getElementById('editPromptSaveAsBtn');
+  const editPromptRenameBtn = document.getElementById('editPromptRenameBtn');
+  const editPromptDeleteBtn = document.getElementById('editPromptDeleteBtn');
+  const editPromptNameRow = document.getElementById('editPromptNameRow');
+  const editPromptName    = document.getElementById('editPromptName');
+  const editPromptNameSaveBtn = document.getElementById('editPromptNameSaveBtn');
+  const editPromptNameCancelBtn = document.getElementById('editPromptNameCancelBtn');
+  const editPromptHint    = document.getElementById('editPromptHint');
   const editOutputText    = document.getElementById('editOutputText');
   const editTaggedList    = document.getElementById('editTaggedList');
   const editResultStatus  = document.getElementById('editResultStatus');
@@ -103,6 +116,38 @@
   const optRegex        = document.getElementById('optRegex');
   const optWord         = document.getElementById('optWord');
 
+  // ---------- Context pack composer refs ----------
+  const packBtn             = document.getElementById('packBtn');
+  const packOverlay         = document.getElementById('packOverlay');
+  const closePackOverlayBtn = document.getElementById('closePackOverlayBtn');
+  const packQuery           = document.getElementById('packQuery');
+  const packBuildBtn        = document.getElementById('packBuildBtn');
+  const packBudgetSlider    = document.getElementById('packBudgetSlider');
+  const packBudgetValue     = document.getElementById('packBudgetValue');
+  const packMeterFill       = document.getElementById('packMeterFill');
+  const packSummary         = document.getElementById('packSummary');
+  const packCandidates      = document.getElementById('packCandidates');
+  const packPrompt          = document.getElementById('packPrompt');
+  const packPreview         = document.getElementById('packPreview');
+  const packPreviewMeta     = document.getElementById('packPreviewMeta');
+  const packStatus          = document.getElementById('packStatus');
+  const packCopyBtn         = document.getElementById('packCopyBtn');
+  const packEditBtn         = document.getElementById('packEditBtn');
+  const packSnippetsBtn     = document.getElementById('packSnippetsBtn');
+  const packInsertBtn       = document.getElementById('packInsertBtn');
+  const packPromptSelect    = document.getElementById('packPromptSelect');
+  const packPromptUpdateBtn = document.getElementById('packPromptUpdateBtn');
+  const packPromptSaveAsBtn = document.getElementById('packPromptSaveAsBtn');
+  const packPromptRenameBtn = document.getElementById('packPromptRenameBtn');
+  const packPromptDeleteBtn = document.getElementById('packPromptDeleteBtn');
+  const packPromptNameRow   = document.getElementById('packPromptNameRow');
+  const packPromptName      = document.getElementById('packPromptName');
+  const packPromptNameSaveBtn = document.getElementById('packPromptNameSaveBtn');
+  const packPromptNameCancelBtn = document.getElementById('packPromptNameCancelBtn');
+  const packPromptHint      = document.getElementById('packPromptHint');
+  const searchPackBtn       = document.getElementById('searchPackBtn');
+  let packOverlayOpen = false;
+
   // ---------- Service Switching & Active Button State ----------
 
   const serviceSwitcher = document.getElementById('serviceSwitcher');
@@ -110,6 +155,7 @@
   const recentSelect = document.getElementById('recentSelect');
   const serviceOrder = [
     'deepseek', 'gemini', 'glm', 'kimi', 'claude', 'chatgpt',
+    'qwen', 'mistral', 'minimax',
   ];
   const NARROW_BREAKPOINT = 980;
   const SERVICE_LABELS = {
@@ -119,6 +165,9 @@
     kimi: 'Kimi',
     claude: 'Claude',
     chatgpt: 'ChatGPT',
+    qwen: 'Qwen',
+    mistral: 'Mistral',
+    minimax: 'MiniMax',
   };
 
   async function refreshServiceButtons() {
@@ -266,6 +315,7 @@
 
   async function openSources() {
     if (!sourcesPanel) return;
+    if (packOverlayOpen) await closePackOverlay();
     if (editOverlayOpen) await closeEditOverlay();
     if (openPanel) await deactivatePanel(openPanel);
     sourcesPanel.classList.remove('hidden');
@@ -319,8 +369,258 @@
     }
   }
 
+  // ---------- Saved prompt library (Edit + Context Pack) ----------
+
+  // One controller per card. The textarea always holds the "current" prompt;
+  // the dropdown loads/stores named copies. Built-in prompts are immutable:
+  // they edit freely but can only be kept via Save as….
+  function createPromptLibrary(cfg) {
+    const {
+      scope, select, textarea, updateBtn, saveAsBtn, renameBtn, deleteBtn,
+      nameRow, nameInput, nameSaveBtn, nameCancelBtn, hint, apply, onInput,
+    } = cfg;
+    if (!select || !textarea) return null;
+
+    let prompts = [];
+    let selectedId = '';
+    let baseline = null;      // text the selected prompt was loaded with
+    let naming = null;        // 'new' | 'rename'
+    let namingText = '';      // text captured when Save as… was clicked
+
+    const selected = () => prompts.find((p) => p.id === selectedId) || null;
+    const isDirty = () => {
+      const p = selected();
+      if (!p) return false;
+      return textarea.value !== baseline;
+    };
+
+    function setHint(text) {
+      if (!hint) return;
+      hint.textContent = text || '';
+      hint.classList.toggle('hidden', !text);
+    }
+
+    function refreshUI() {
+      const p = selected();
+      const userOwned = Boolean(p && !p.builtin);
+      if (updateBtn) updateBtn.disabled = !userOwned;
+      if (renameBtn) renameBtn.disabled = !userOwned;
+      if (deleteBtn) deleteBtn.disabled = !userOwned;
+      if (p && p.builtin) {
+        setHint(isDirty()
+          ? 'Built-in prompt — Save as… to keep your changes.'
+          : 'Built-in prompt — Save as… to make an editable copy.');
+      } else if (isDirty()) {
+        setHint('Unsaved changes — Update to save.');
+      } else {
+        setHint('');
+      }
+    }
+
+    function renderOptions() {
+      select.replaceChildren();
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = 'Saved prompts…';
+      select.appendChild(placeholder);
+      for (const p of prompts) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.builtin ? `${p.name} (built-in)` : p.name;
+        select.appendChild(opt);
+      }
+    }
+
+    // Re-fetch the library. Keeps the current selection when it still exists,
+    // otherwise falls back to matching the textarea content to a prompt.
+    async function reload({ matchText = null, preferId = '' } = {}) {
+      let res = null;
+      try { res = await api.listPrompts(scope); } catch {}
+      prompts = (res && res.prompts) || [];
+
+      if (preferId && prompts.some((p) => p.id === preferId)) selectedId = preferId;
+      else if (!prompts.some((p) => p.id === selectedId)) selectedId = '';
+
+      if (!selectedId) {
+        const text = (matchText != null ? matchText : textarea.value || '').trim();
+        if (text) {
+          const hit = prompts.find((p) => (p.text || '').trim() === text);
+          if (hit) selectedId = hit.id;
+        }
+      }
+
+      const p = selected();
+      baseline = p ? p.text : null;
+      renderOptions();
+      select.value = selectedId;
+      refreshUI();
+    }
+
+    function selectOption(id) {
+      selectedId = id || '';
+      const p = selected();
+      if (p) {
+        textarea.value = p.text;
+        baseline = p.text;
+      } else {
+        baseline = null;   // placeholder keeps the current draft
+      }
+      refreshUI();
+    }
+
+    function confirmDiscard() {
+      if (!isDirty()) return true;
+      return window.confirm('Discard unsaved changes to this prompt?');
+    }
+
+    function openName(mode, initial = '') {
+      naming = mode;
+      if (mode === 'new') namingText = textarea.value;
+      if (nameRow) nameRow.classList.remove('hidden');
+      if (nameInput) {
+        nameInput.value = initial;
+        nameInput.focus();
+        nameInput.select();
+      }
+    }
+
+    function closeName() {
+      naming = null;
+      namingText = '';
+      if (nameRow) nameRow.classList.add('hidden');
+      if (nameInput) nameInput.value = '';
+    }
+
+    async function commitName() {
+      const name = nameInput ? nameInput.value.trim() : '';
+      if (!name) { if (nameInput) nameInput.focus(); return; }
+
+      if (naming === 'rename' && selected()) {
+        const p = selected();
+        const res = await api.savePrompt({ id: p.id, scope, name, text: p.text });
+        if (res && res.ok) { closeName(); await reload({ preferId: p.id }); }
+        else setHint((res && res.error) || 'Rename failed');
+        return;
+      }
+
+      const text = namingText || textarea.value;
+      if (!text.trim()) { setHint('Nothing to save — the prompt is empty'); return; }
+      const res = await api.savePrompt({ scope, name, text });
+      if (res && res.ok && res.prompt) {
+        closeName();
+        textarea.value = text;
+        baseline = text;
+        if (apply) await apply(text);
+        await reload({ preferId: res.prompt.id });
+      } else {
+        setHint((res && res.error) || 'Could not save prompt');
+      }
+    }
+
+    async function onSelectChange() {
+      if (!confirmDiscard()) { select.value = selectedId; return; }
+      selectOption(select.value);
+      if (apply && selected()) await apply(textarea.value);
+    }
+
+    async function onUpdate() {
+      const p = selected();
+      if (!p || p.builtin) return;
+      const res = await api.savePrompt({ id: p.id, scope, name: p.name, text: textarea.value });
+      if (!res || !res.ok) { setHint((res && res.error) || 'Update failed'); return; }
+      baseline = textarea.value;
+      if (apply) await apply(textarea.value);
+      refreshUI();
+      setHint('Updated');
+      setTimeout(() => { if (hint && hint.textContent === 'Updated') setHint(''); }, 1200);
+    }
+
+    function onRename() {
+      const p = selected();
+      if (p && !p.builtin) openName('rename', p.name);
+    }
+
+    function onSaveAs() { openName('new', ''); }
+
+    async function onDelete() {
+      const p = selected();
+      if (!p || p.builtin) return;
+      if (!window.confirm(`Delete prompt “${p.name}”?`)) return;
+      const res = await api.deletePrompt(p.id);
+      if (res && res.ok && res.deleted) {
+        selectedId = '';
+        await reload({ matchText: textarea.value });
+      } else {
+        setHint((res && res.error) || 'Delete failed');
+      }
+    }
+
+    select.addEventListener('change', () => { onSelectChange(); });
+    if (updateBtn) updateBtn.addEventListener('click', onUpdate);
+    if (saveAsBtn) saveAsBtn.addEventListener('click', onSaveAs);
+    if (renameBtn) renameBtn.addEventListener('click', onRename);
+    if (deleteBtn) deleteBtn.addEventListener('click', onDelete);
+    if (nameSaveBtn) nameSaveBtn.addEventListener('click', commitName);
+    if (nameCancelBtn) nameCancelBtn.addEventListener('click', closeName);
+    if (nameInput) {
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); commitName(); }
+        else if (e.key === 'Escape') { e.preventDefault(); closeName(); }
+      });
+    }
+    textarea.addEventListener('input', () => {
+      refreshUI();
+      if (typeof onInput === 'function') onInput();
+    });
+
+    return { reload, selectOption, confirmDiscard, closeName, isDirty };
+  }
+
+  let savePackPromptTimer = null;
+  const editPromptLibrary = createPromptLibrary({
+    scope: 'edit',
+    select: editPromptSelect,
+    textarea: editPromptText,
+    updateBtn: editPromptUpdateBtn,
+    saveAsBtn: editPromptSaveAsBtn,
+    renameBtn: editPromptRenameBtn,
+    deleteBtn: editPromptDeleteBtn,
+    nameRow: editPromptNameRow,
+    nameInput: editPromptName,
+    nameSaveBtn: editPromptNameSaveBtn,
+    nameCancelBtn: editPromptNameCancelBtn,
+    hint: editPromptHint,
+    apply: (text) => api.setEditPrompt(text).catch(() => {}),
+  });
+
+  const packPromptLibrary = createPromptLibrary({
+    scope: 'pack',
+    select: packPromptSelect,
+    textarea: packPrompt,
+    updateBtn: packPromptUpdateBtn,
+    saveAsBtn: packPromptSaveAsBtn,
+    renameBtn: packPromptRenameBtn,
+    deleteBtn: packPromptDeleteBtn,
+    nameRow: packPromptNameRow,
+    nameInput: packPromptName,
+    nameSaveBtn: packPromptNameSaveBtn,
+    nameCancelBtn: packPromptNameCancelBtn,
+    hint: packPromptHint,
+    apply: (text) => api.setPackPrompt(text).catch(() => {}),
+    onInput: () => {
+      clearTimeout(savePackPromptTimer);
+      savePackPromptTimer = setTimeout(() => {
+        if (packPrompt) api.setPackPrompt(packPrompt.value).catch(() => {});
+      }, 400);
+    },
+  });
+
   async function openEditOverlay() {
     if (!editOverlay) return;
+    if (packOverlayOpen) {
+      await closePackOverlay();
+      if (packOverlayOpen) return;   // discard declined
+    }
     editOverlayOpen = true;
     editOverlay.classList.remove('hidden');
     // Native chat view sits above this HTML; hide it so the modal is visible.
@@ -330,6 +630,7 @@
     try {
       const prompt = await api.getEditPrompt();
       if (editPromptText) editPromptText.value = prompt || '';
+      await editPromptLibrary.reload({ matchText: prompt || '' });
     } catch {}
     try {
       if (editModeToggle) editModeToggle.checked = Boolean(await api.getEditMode());
@@ -341,6 +642,8 @@
 
   async function closeEditOverlay() {
     if (!editOverlay || !editOverlayOpen) return;
+    if (editPromptLibrary && !editPromptLibrary.confirmDiscard()) return;
+    if (editPromptLibrary) editPromptLibrary.closeName();
     editOverlayOpen = false;
     editOverlay.classList.add('hidden');
     await api.setChatVisible(true);
@@ -378,6 +681,7 @@
     editResetPromptBtn.addEventListener('click', async () => {
       const reset = await api.resetEditPrompt();
       if (editPromptText) editPromptText.value = reset;
+      if (editPromptLibrary) await editPromptLibrary.reload({ matchText: reset });
       setEditResult('Prompt reset to default', 'ok');
     });
   }
@@ -1017,6 +1321,7 @@
 
   async function openSearch() {
     if (!searchPanel) return;
+    if (packOverlayOpen) await closePackOverlay();
     if (editOverlayOpen) await closeEditOverlay();
     // Close the sources modal if it was open so the two never fight over layout.
     await closeSources();
@@ -1365,10 +1670,682 @@
     });
   }
 
+  // ---------- Context pack composer ----------
+
+  let packItemsById = new Map();   // id -> item for the current search
+  let packIncluded = new Set();
+  let packBudget = 32 * 1024;
+  let packSeq = 0;
+  const packExpand = { references: true, imports: true };
+
+  const packExpandRefs = document.getElementById('packExpandRefs');
+  const packExpandImports = document.getElementById('packExpandImports');
+  const packSemantic = document.getElementById('packSemantic');
+  const packRefine = document.getElementById('packRefine');
+  const packClearBtn = document.getElementById('packClearBtn');
+
+  const semanticBanner = document.getElementById('semanticBanner');
+  const semanticBannerTitle = document.getElementById('semanticBannerTitle');
+  const semanticBannerMsg = document.getElementById('semanticBannerMsg');
+  const semanticProgress = document.getElementById('semanticProgress');
+  const semanticProgressFill = document.getElementById('semanticProgressFill');
+  const semanticEnableBtn = document.getElementById('semanticEnableBtn');
+  const semanticLaterBtn = document.getElementById('semanticLaterBtn');
+  const semanticCancelBtn = document.getElementById('semanticCancelBtn');
+
+  let semanticEnabled = false;
+  let semanticBannerDismissed = false;
+  let semanticIndexing = false;
+
+  // Render the onboarding banner from a semantic-status payload.
+  // States: intro -> downloading -> indexing -> ready, or error.
+  function renderSemanticBanner(status) {
+    if (!semanticBanner) return;
+    const st = status || {};
+    const enabled = Boolean(st.enabled);
+    const downloading = Boolean(st.downloading);
+    const indexing = Boolean(st.indexing);
+    const busy = downloading || indexing;
+
+    // Keep the checkbox in sync with the persisted state at all times.
+    if (packSemantic) packSemantic.checked = enabled;
+
+    // Ready + enabled: fold the banner away.
+    if (enabled && st.ready && !busy) {
+      semanticBanner.classList.add('hidden');
+      semanticBanner.classList.remove('error');
+      semanticProgress.classList.add('hidden');
+      semanticIndexing = false;
+      return;
+    }
+
+    if (semanticBannerDismissed && !busy) {
+      semanticBanner.classList.add('hidden');
+      return;
+    }
+
+    semanticBanner.classList.remove('hidden');
+
+    const pct = downloading
+      ? (st.total > 0 ? Math.min(100, Math.round((st.received / st.total) * 100)) : 0)
+      : (indexing && st.total > 0 ? Math.min(100, Math.round((st.done / st.total) * 100)) : 0);
+
+    semanticBanner.classList.toggle('error', Boolean(st.error));
+    semanticProgress.classList.toggle('hidden', !busy);
+    if (busy && semanticProgressFill) semanticProgressFill.style.width = `${pct}%`;
+
+    semanticEnableBtn.classList.toggle('hidden', enabled && !st.error);
+    semanticLaterBtn.classList.toggle('hidden', busy);
+    semanticCancelBtn.classList.toggle('hidden', !busy);
+
+    if (st.error) {
+      semanticBannerTitle.textContent = 'Semantic search unavailable';
+      semanticBannerMsg.textContent = 'Couldn\u2019t load the model \u2014 keyword search still works.';
+      semanticEnableBtn.textContent = 'Retry';
+      return;
+    }
+
+    if (downloading) {
+      semanticBannerTitle.textContent = 'Downloading model';
+      semanticBannerMsg.textContent = st.total > 0
+        ? `${pct}% of ${(st.total / (1024 * 1024)).toFixed(1)} MB`
+        : 'Starting\u2026';
+      return;
+    }
+
+    if (indexing) {
+      semanticIndexing = true;
+      semanticBannerTitle.textContent = 'Indexing for semantic search';
+      semanticBannerMsg.textContent = st.total > 0
+        ? `${st.done} / ${st.total} files (${pct}%)`
+        : 'Starting\u2026';
+      return;
+    }
+
+    semanticIndexing = false;
+    semanticEnableBtn.textContent = 'Enable';
+    semanticBannerTitle.textContent = 'Semantic search (beta)';
+    semanticBannerMsg.textContent = 'Find code by meaning, not just keywords. Runs locally.';
+  }
+
+  async function refreshSemanticBanner() {
+    if (typeof api.getSemanticStatus !== 'function') return;
+    try {
+      const st = await api.getSemanticStatus();
+      semanticEnabled = Boolean(st && st.enabled);
+      renderSemanticBanner(st);
+      // Enabled from a previous session but not yet loaded: rebuild quietly so
+      // semantic search is actually available in this session.
+      if (st && st.enabled && !st.ready && !st.indexing && typeof api.rebuildSemanticIndex === 'function') {
+        const res = await api.rebuildSemanticIndex({});
+        if (res && res.ok !== false) await refreshSemanticBanner();
+      }
+    } catch {
+      /* status is best-effort */
+    }
+  }
+
+  async function enableSemantic() {
+    if (typeof api.setSemanticEnabled !== 'function') return;
+    semanticEnabled = true;
+    if (packSemantic) packSemantic.checked = true;
+    try { await api.setSemanticEnabled(true); } catch {}
+
+    // Auto-download the model first when it isn't installed yet. A missing
+    // download source is not fatal: the indexer degrades to lexical-only.
+    let modelStatus = null;
+    try {
+      if (typeof api.semanticModelStatus === 'function') {
+        modelStatus = await api.semanticModelStatus();
+      }
+    } catch { /* treat as installed-unknown */ }
+
+    if (modelStatus && modelStatus.ok && !modelStatus.installed) {
+      renderSemanticBanner({ enabled: true, downloading: true, received: 0, total: 0 });
+      try {
+        const dl = await api.downloadSemanticModel({});
+        if (dl && dl.ok === false && !/No model URL/.test(dl.error || '')) {
+          renderSemanticBanner({ enabled: true, error: dl.error || true });
+          return;
+        }
+      } catch {
+        // Ignore: fell through to indexing with whatever model is available.
+      }
+    }
+
+    renderSemanticBanner({ enabled: true, indexing: true, total: 0, done: 0 });
+    try {
+      const res = await api.rebuildSemanticIndex({});
+      if (res && res.ok === false) {
+        renderSemanticBanner({ enabled: true, error: res.error || true });
+      } else {
+        await refreshSemanticBanner();
+      }
+    } catch {
+      renderSemanticBanner({ enabled: true, error: true });
+    }
+  }
+
+  function setPackStatus(message, kind = '') {
+    if (!packStatus) return;
+    packStatus.textContent = message || '';
+    packStatus.classList.toggle('error', kind === 'error');
+    packStatus.classList.toggle('ok', kind === 'ok');
+  }
+
+  function formatBytes(n) {
+    const v = Number(n) || 0;
+    if (v < 1024) return `${v} B`;
+    if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+    return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function sortedPackItems() {
+    return Array.from(packItemsById.values()).sort(
+      (a, b) => a.relPath.localeCompare(b.relPath) || a.startLine - b.startLine
+    );
+  }
+
+  function includedPackItems() {
+    return sortedPackItems().filter((it) => packIncluded.has(it.id));
+  }
+
+  // The message that Copy/Insert produce: the instruction (if any) followed by
+  // the assembled context pack. When the "Refine" toggle is on, the instruction
+  // runs through the deterministic refiner first; the context is never rewritten.
+  async function refinedPackMessage() {
+    const prompt = packPrompt ? packPrompt.value.trim() : '';
+    const context = packPreview ? packPreview.textContent.trim() : '';
+    let effective = prompt;
+    if (prompt && (!packRefine || packRefine.checked)) {
+      try {
+        const targets = includedPackItems().map((it) => it.relPath);
+        const res = await api.refineInstruction({ instruction: prompt, mode: 'pack', targets });
+        if (res && res.ok && typeof res.instruction === 'string') {
+          effective = res.instruction;
+        }
+      } catch {
+        // Refinement is best-effort; fall back to the raw instruction.
+      }
+    }
+    return [effective, context].filter(Boolean).join('\n\n');
+  }
+
+  function updatePackMeter() {
+    if (!packMeterFill) return;
+    const used = includedPackItems().reduce((n, it) => n + (Number(it.bytes) || 0), 0);
+    const pct = packBudget > 0 ? Math.min(100, (used / packBudget) * 100) : 0;
+    packMeterFill.style.width = pct + '%';
+    packMeterFill.classList.toggle('over', used > packBudget);
+  }
+
+  function renderPackBudgetUI() {
+    const kb = Math.max(4, Math.min(512, Math.round(packBudget / 1024)));
+    if (packBudgetSlider) packBudgetSlider.value = String(kb);
+    if (packBudgetValue) packBudgetValue.textContent = `${kb} KB`;
+    document.querySelectorAll('.pack-preset').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.bytes) === packBudget);
+    });
+    updatePackMeter();
+  }
+
+  const PACK_BADGE = {
+    definition: 'def',
+    declaration: 'decl',
+    reference: 'ref',
+    import: 'imp',
+    window: 'ctx',
+  };
+
+  function renderPackCandidates() {
+    if (!packCandidates) return;
+    packCandidates.replaceChildren();
+    const list = sortedPackItems();
+
+    if (list.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'result-empty';
+      empty.textContent = 'No candidates';
+      packCandidates.appendChild(empty);
+      return;
+    }
+
+    for (const it of list) {
+      const included = packIncluded.has(it.id);
+      const li = document.createElement('li');
+      li.className = 'pack-candidate' + (included ? '' : ' excluded');
+      const label = document.createElement('label');
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = included;
+      cb.addEventListener('change', () => {
+        if (cb.checked) packIncluded.add(it.id);
+        else packIncluded.delete(it.id);
+        li.classList.toggle('excluded', !cb.checked);
+        refreshPackPreview();
+      });
+
+      const kind = document.createElement('span');
+      kind.className = 'pack-kind kind-' + it.kind;
+      kind.textContent = PACK_BADGE[it.kind] || 'ctx';
+
+      const p = document.createElement('span');
+      p.className = 'pack-cand-path';
+      p.textContent = it.relPath;
+      p.title = it.symbol ? `${it.path} · ${it.symbol}` : (it.path || it.relPath);
+
+      const meta = document.createElement('span');
+      meta.className = 'pack-cand-meta';
+      const range = it.startLine === it.endLine
+        ? `L${it.startLine}`
+        : `L${it.startLine}–${it.endLine}`;
+      meta.textContent = `${range} · ${formatBytes(it.bytes)}`;
+
+      label.appendChild(cb);
+      label.appendChild(kind);
+      label.appendChild(p);
+      label.appendChild(meta);
+
+      const whole = document.createElement('button');
+      whole.type = 'button';
+      whole.className = 'pack-whole' + (it.wholeFile ? ' active' : '');
+      whole.textContent = '{}';
+      whole.title = it.wholeFile
+        ? 'Whole file included — click for snippet only'
+        : 'Include the whole file';
+      whole.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleWholeFile(it);
+      });
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'pack-remove';
+      rm.textContent = '×';
+      rm.title = 'Remove from pack';
+      rm.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        packItemsById.delete(it.id);
+        packIncluded.delete(it.id);
+        renderPackCandidates();
+        refreshPackPreview();
+      });
+
+      li.appendChild(label);
+      li.appendChild(whole);
+      li.appendChild(rm);
+      packCandidates.appendChild(li);
+    }
+  }
+
+  function byteLengthUtf8(s) {
+    return new TextEncoder().encode(String(s || '')).length;
+  }
+
+  async function toggleWholeFile(it) {
+    if (it.wholeFile) {
+      if (it._orig) {
+        it.body = it._orig.body;
+        it.startLine = it._orig.startLine;
+        it.endLine = it._orig.endLine;
+        it.bytes = it._orig.bytes;
+        delete it._orig;
+      }
+      it.wholeFile = false;
+    } else {
+      const res = await api.readFile(it.path);
+      if (!res || res.error || typeof res.content !== 'string') {
+        setPackStatus((res && res.error) || 'Could not read file', 'error');
+        return;
+      }
+      it._orig = { body: it.body, startLine: it.startLine, endLine: it.endLine, bytes: it.bytes };
+      it.body = res.content;
+      it.startLine = 1;
+      it.endLine = res.content.split('\n').length;
+      it.bytes = byteLengthUtf8(it.body) + byteLengthUtf8(it.imports || '');
+      it.wholeFile = true;
+    }
+    renderPackCandidates();
+    refreshPackPreview();
+  }
+
+  async function refreshPackPreview() {
+    updatePackMeter();
+    const items = includedPackItems();
+    const q = packQuery ? packQuery.value.trim() : '';
+
+    let res = null;
+    try {
+      res = await api.formatContextPack({ query: q, items });
+    } catch (err) {
+      setPackStatus('Preview failed: ' + (err.message || 'unknown'), 'error');
+      return;
+    }
+
+    const bytes = (res && res.bytes) || 0;
+    const tokens = (res && res.tokens) || 0;
+    if (packPreview) packPreview.textContent = (res && res.text) || '';
+    if (packPreviewMeta) {
+      packPreviewMeta.textContent = items.length
+        ? `${items.length} item${items.length === 1 ? '' : 's'} · ${formatBytes(bytes)} · ~${tokens}t`
+        : '';
+    }
+    if (packSummary) {
+      const total = packItemsById.size;
+      packSummary.textContent = total
+        ? `${items.length}/${total} included · ${formatBytes(bytes)} of ${formatBytes(packBudget)}`
+        : '';
+    }
+  }
+
+  function clearPack() {
+    packSeq++;
+    packItemsById = new Map();
+    packIncluded = new Set();
+    renderPackCandidates();
+    refreshPackPreview();
+    setPackStatus('');
+  }
+
+  async function runPack() {
+    const q = packQuery ? packQuery.value.trim() : '';
+    const instruction = packPrompt ? packPrompt.value.trim() : '';
+    // Stage 3 free win: when there is no keyword query, fall back to the
+    // instruction as the semantic query so meaning-based retrieval still runs.
+    const semanticQuery = q || instruction;
+    if (!q && !instruction) { setPackStatus('Type a query first', 'error'); return; }
+
+    const token = ++packSeq;
+    setPackStatus('Searching…');
+
+    let res = null;
+    try {
+      res = await api.buildContextPack({
+        query: q,
+        semanticQuery,
+        budgetBytes: packBudget,
+        expand: {
+          references: packExpand.references,
+          imports: packExpand.imports,
+          semantic: Boolean(packSemantic && packSemantic.checked),
+        },
+      });
+    } catch (err) {
+      if (token === packSeq) setPackStatus('Pack build failed: ' + (err.message || 'unknown'), 'error');
+      return;
+    }
+    if (token !== packSeq) return; // stale response
+
+    if (!res || !res.ok) {
+      setPackStatus((res && res.error) || 'Pack build failed', 'error');
+      return;
+    }
+
+    // Each search replaces the previous pack: the query defines the pack's
+    // scope, so a second search starts fresh instead of stacking unrelated
+    // context (which would also blow past the per-search budget).
+    packItemsById = new Map();
+    packIncluded = new Set();
+
+    const returned = res.items || [];
+    for (const it of returned) {
+      packItemsById.set(it.id, it);
+      if (it.included) packIncluded.add(it.id);
+    }
+
+    renderPackCandidates();
+    await refreshPackPreview();
+
+    const added = returned.filter((it) => it.included).length;
+    setPackStatus(
+      `${returned.length} candidate${returned.length === 1 ? '' : 's'} · ${added} included` +
+      (res.semantic && res.semantic.used ? ' · semantic' : '') +
+      (res.truncated ? ' · truncated' : '') +
+      (res.note ? ` · ${res.note}` : '')
+    );
+  }
+
+  async function setPackBudget(bytes, { persist = true, rerun = true } = {}) {
+    const b = Number(bytes);
+    if (!Number.isFinite(b) || b <= 0) return;
+    packBudget = Math.round(b);
+    renderPackBudgetUI();
+    if (persist) {
+      try { await api.setPackBudget(packBudget); } catch {}
+    }
+    if (rerun && packOverlayOpen) await runPack();
+  }
+
+  async function openPackOverlay(query) {
+    if (!packOverlay) return;
+    if (editOverlayOpen) {
+      await closeEditOverlay();
+      if (editOverlayOpen) return;   // discard declined
+    }
+    await closeSources();
+
+    packOverlayOpen = true;
+    packOverlay.classList.remove('hidden');
+    await api.setChatVisible(false);
+
+    // Start each modal session with an empty pack.
+    packItemsById = new Map();
+    packIncluded = new Set();
+
+    try { packBudget = await api.getPackBudget(); } catch {}
+    renderPackBudgetUI();
+
+    if (packRefine) {
+      try { packRefine.checked = await api.getRefinePrompts(); } catch {}
+    }
+
+    if (packQuery) packQuery.value = query != null ? String(query) : '';
+    try {
+      const savedPrompt = await api.getPackPrompt();
+      if (packPrompt) packPrompt.value = savedPrompt || '';
+      await packPromptLibrary.reload({ matchText: savedPrompt || '' });
+    } catch {
+      if (packPrompt) packPrompt.value = '';
+    }
+    setPackStatus('');
+    await refreshSemanticBanner();
+
+    if (packQuery && packQuery.value.trim()) {
+      await runPack();
+    } else {
+      renderPackCandidates();
+      await refreshPackPreview();
+      setTimeout(() => { if (packQuery) packQuery.focus(); }, 0);
+    }
+  }
+
+  async function closePackOverlay() {
+    if (!packOverlay || !packOverlayOpen) return;
+    if (packPromptLibrary && !packPromptLibrary.confirmDiscard()) return;
+    if (packPromptLibrary) packPromptLibrary.closeName();
+    packOverlayOpen = false;
+    packOverlay.classList.add('hidden');
+    await api.setChatVisible(true);
+  }
+
+  if (packBtn) packBtn.addEventListener('click', () => openPackOverlay(''));
+  if (closePackOverlayBtn) closePackOverlayBtn.addEventListener('click', closePackOverlay);
+  if (packOverlay) {
+    packOverlay.addEventListener('click', (e) => {
+      if (e.target === packOverlay) closePackOverlay();
+    });
+  }
+  if (packBuildBtn) packBuildBtn.addEventListener('click', runPack);
+  if (packQuery) {
+    packQuery.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); runPack(); }
+    });
+  }
+  if (packPrompt) {
+    packPrompt.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        if (packInsertBtn) packInsertBtn.click();
+      }
+    });
+  }
+  if (searchPackBtn) {
+    searchPackBtn.addEventListener('click', () =>
+      openPackOverlay(searchInput ? searchInput.value.trim() : '')
+    );
+  }
+  if (packClearBtn) packClearBtn.addEventListener('click', clearPack);
+  if (packExpandRefs) {
+    packExpandRefs.addEventListener('change', () => {
+      packExpand.references = packExpandRefs.checked;
+    });
+  }
+  if (packExpandImports) {
+    packExpandImports.addEventListener('change', () => {
+      packExpand.imports = packExpandImports.checked;
+    });
+  }
+  if (packRefine) {
+    packRefine.addEventListener('change', () => {
+      api.setRefinePrompts(packRefine.checked).catch(() => {});
+    });
+  }
+  if (packSemantic) {
+    packSemantic.addEventListener('change', async () => {
+      if (packSemantic.checked) {
+        await enableSemantic();
+        if (packQuery && packQuery.value.trim()) runPack();
+      } else {
+        semanticEnabled = false;
+        semanticBannerDismissed = false;
+        try { await api.setSemanticEnabled(false); } catch {}
+        await refreshSemanticBanner();
+      }
+    });
+  }
+  if (semanticEnableBtn) {
+    semanticEnableBtn.addEventListener('click', async () => {
+      semanticBannerDismissed = false;
+      await enableSemantic();
+    });
+  }
+  if (semanticLaterBtn) {
+    semanticLaterBtn.addEventListener('click', () => {
+      semanticBannerDismissed = true;
+      if (semanticBanner) semanticBanner.classList.add('hidden');
+    });
+  }
+  if (semanticCancelBtn) {
+    semanticCancelBtn.addEventListener('click', async () => {
+      try { await api.cancelSemanticIndex(); } catch {}
+      semanticIndexing = false;
+      renderSemanticBanner({ enabled: true, ready: false, indexing: false });
+    });
+  }
+  if (typeof api.onSemanticStatus === 'function') {
+    api.onSemanticStatus((status) => {
+      semanticEnabled = Boolean(status && status.enabled);
+      if (packSemantic) packSemantic.checked = semanticEnabled;
+      renderSemanticBanner(status);
+    });
+  }
+  document.querySelectorAll('.pack-preset').forEach((b) => {
+    b.addEventListener('click', () => setPackBudget(Number(b.dataset.bytes)));
+  });
+  if (packBudgetSlider) {
+    packBudgetSlider.addEventListener('input', () => {
+      const kb = Number(packBudgetSlider.value);
+      if (packBudgetValue) packBudgetValue.textContent = `${kb} KB`;
+    });
+    packBudgetSlider.addEventListener('change', () => {
+      setPackBudget(Number(packBudgetSlider.value) * 1024);
+    });
+  }
+  if (packCopyBtn) {
+    packCopyBtn.addEventListener('click', async () => {
+      const text = await refinedPackMessage();
+      if (!text) { setPackStatus('Nothing to copy', 'error'); return; }
+      navigator.clipboard.writeText(text).catch(() => {});
+      const prev = packCopyBtn.textContent;
+      packCopyBtn.textContent = 'Copied';
+      setTimeout(() => { packCopyBtn.textContent = prev; }, 900);
+    });
+  }
+  // Shared by both "Send to Edit" buttons; `mode` selects whole files vs the
+  // packed declaration snippets only.
+  async function sendPackToEdit(mode) {
+    const items = includedPackItems();
+    if (items.length === 0) { setPackStatus('Nothing in pack', 'error'); return; }
+
+    const instruction = packPrompt ? packPrompt.value.trim() : '';
+    const payload = mode === 'snippets'
+      ? { mode: 'snippets', items, instruction }
+      : { mode: 'files', items: items.map((it) => ({ path: it.path })), instruction };
+    const res = await api.packToEdit(payload);
+    if (!res || !res.ok) {
+      setPackStatus((res && res.error) || 'Send to Edit failed', 'error');
+      return;
+    }
+    const what = mode === 'snippets'
+      ? `${res.fileCount} file(s) as snippets`
+      : `${res.fileCount} file(s)`;
+    setPackStatus(`Sent ${what} to Edit`, 'ok');
+    await closePackOverlay();
+    await openEditOverlay();
+    setEditResult(
+      mode === 'snippets'
+        ? `${res.fileCount} file(s) of snippets — mention /edit-prompt in chat`
+        : `${res.fileCount} file(s) tagged — mention /edit-prompt in chat`,
+      'ok'
+    );
+  }
+
+  if (packEditBtn) {
+    packEditBtn.addEventListener('click', () => sendPackToEdit('files'));
+  }
+  if (packSnippetsBtn) {
+    packSnippetsBtn.addEventListener('click', () => sendPackToEdit('snippets'));
+  }
+  if (packInsertBtn) {
+    packInsertBtn.addEventListener('click', async () => {
+      const text = await refinedPackMessage();
+      const items = includedPackItems();
+      if (!text) {
+        setPackStatus('Nothing to insert', 'error');
+        return;
+      }
+
+      // Refuse to send code that changed on disk since the pack was built.
+      if (items.length > 0) {
+        let stale = null;
+        try {
+          stale = await api.checkPackStale({
+            items: items.map((it) => ({ id: it.id, path: it.path, mtimeMs: it.mtimeMs })),
+          });
+        } catch {}
+        const changed =
+          ((stale && stale.stale && stale.stale.length) || 0) +
+          ((stale && stale.missing && stale.missing.length) || 0);
+        if (changed > 0) {
+          setPackStatus(`${changed} file(s) changed since build — Clear or rebuild first`, 'error');
+          return;
+        }
+      }
+
+      const res = await api.insertIntoChat(text);
+      if (res && res.ok) setPackStatus('Inserted into chat', 'ok');
+      else setPackStatus((res && res.error) || 'Insert failed', 'error');
+    });
+  }
+
   // Escape closes the sources modal / open side panel; Ctrl/Cmd+Shift+F toggles Search.
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (editOverlayOpen) closeEditOverlay();
+      if (packOverlayOpen) closePackOverlay();
+      else if (editOverlayOpen) closeEditOverlay();
       else if (sourcesPanel && !sourcesPanel.classList.contains('hidden')) closeSources();
       else if (searchPanel && !searchPanel.classList.contains('hidden')) closeSearch();
       else if (editorPanel && !editorPanel.classList.contains('hidden')) closeEditor();
@@ -1570,5 +2547,6 @@
     await refreshIndexStatus();
     await syncPanelWidth();
     await refreshRecentButtons();
+    await refreshSemanticBanner();
   })();
 })();

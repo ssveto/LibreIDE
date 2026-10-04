@@ -10,6 +10,9 @@ const SERVICE_LABELS = {
   kimi: 'Kimi',
   claude: 'Claude',
   chatgpt: 'ChatGPT',
+  qwen: 'Qwen',
+  mistral: 'Mistral',
+  minimax: 'MiniMax',
 };
 
 // Each entry identifies a *conversation* URL (not the new-chat landing page).
@@ -33,6 +36,9 @@ const NEW_CHAT_URLS = {
   kimi: 'https://www.kimi.com/',
   claude: 'https://claude.ai/new',
   chatgpt: 'https://chatgpt.com/',
+  qwen: 'https://chat.qwen.ai/',
+  mistral: 'https://chat.mistral.ai/',
+  minimax: 'https://chat.minimax.io/',
 };
 
 // Services whose "new chat" only works through an in-page keyboard shortcut

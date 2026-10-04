@@ -4,15 +4,28 @@ const fs = require('fs');
 // A block is an optional `FILE: <path>` header (or a bare path line, kept for
 // backwards compatibility) followed by a SEARCH/REPLACE body. Prose before,
 // between, and after blocks is ignored by design — models narrate their plan.
-const BLOCK_RE = /^(?:FILE:\s*(.+?)\s*|([^\n<>=]+?)\s*)\r?\n<<<<<<< SEARCH\r?\n([\s\S]*?)\r?\n?=======\r?\n([\s\S]*?)\r?\n?>>>>>>> REPLACE[^\n]*$/gm;
+// The text after `>>>>>>> REPLACE` is an optional match policy (`ALL`, `#N`,
+// `REGEX`, `REGEX ALL`, `REGEX i`, …) parsed by `parseMatchPolicy`. The bare
+// path alternative refuses `ACTION:`/`INCLUDE:` lines so workspace-rename
+// headers are not mistaken for filenames.
+const BLOCK_RE = /^(?:FILE:\s*(.+?)\s*|(?!\s*(?:ACTION|INCLUDE)\s*:)([^\n<>=]+?)\s*)\r?\n<<<<<<< SEARCH\r?\n([\s\S]*?)\r?\n?=======\r?\n([\s\S]*?)\r?\n?>>>>>>> REPLACE([^\n]*)$/gm;
 
 // Standalone `ACTION: DELETE FILE: path` line.
 const DELETE_FILE_RE = /^\s*ACTION:\s*DELETE\s+FILE:\s*(.+?)\s*$/gm;
+
+// Workspace-wide rename: `ACTION: REPLACE ALL IN SOURCES` plus an optional
+// `INCLUDE:` glob list, followed by a SEARCH/REPLACE body. `parseEdits` only
+// describes it; main expands it into ordinary per-file edits before validation.
+const SOURCE_RENAME_RE = /^[ \t]*ACTION:\s*REPLACE\s+ALL\s+IN\s+SOURCES[ \t]*\r?\n(?:[ \t]*INCLUDE:[ \t]*(.+?)[ \t]*\r?\n)?<<<<<<< SEARCH\r?\n([\s\S]*?)\r?\n?=======\r?\n([\s\S]*?)\r?\n?>>>>>>> REPLACE([^\n]*)$/gm;
 
 // Tiers returned by `locate`. `exact` is a character-for-character match.
 // `whitespace` ignores line endings and reconciles a uniform indentation shift
 // while preserving each line's indentation depth relative to the block.
 const MATCH_TIERS = ['exact', 'whitespace'];
+
+// Upper bound on one `REPLACE ALL` block so a runaway literal or pattern cannot
+// rewrite an unbounded number of sites without a narrower SEARCH or scope.
+const MAX_REPLACE_ALL = 2000;
 
 function normalizeEol(s) {
   return String(s).replace(/\r\n/g, '\n');
@@ -27,6 +40,43 @@ function countOccurrences(str, sub) {
     pos += sub.length;
   }
   return count;
+}
+
+// Parse the text following `>>>>>>> REPLACE` into a match policy. Unrecognized
+// prose is ignored, so `>>>>>>> REPLACE (applied)` keeps the default unique
+// match. Returns null for the default so edits without a policy keep their
+// original object shape (and stay equal to pre-existing parsed edits).
+function parseMatchPolicy(raw) {
+  const text = String(raw == null ? '' : raw).trim();
+  if (!text) return null;
+  const tokens = text.replace(/[()[\]{},]/g, ' ').split(/\s+/).filter(Boolean);
+
+  let sawAll = false;
+  let sawRegex = false;
+  let sawIndex = 0;
+  for (const rawTok of tokens) {
+    const tok = rawTok.toUpperCase();
+    if (tok === 'ALL') { sawAll = true; continue; }
+    if (tok === 'REGEX') { sawRegex = true; continue; }
+    const num = tok.match(/^#?(\d+)$/);
+    if (num) { sawIndex = Number(num[1]); continue; }
+  }
+  if (!sawAll && !sawRegex && !sawIndex) return null;
+
+  // Flags are only meaningful with REGEX. Scan separately so a prose word is
+  // never treated as a flag.
+  let flags = '';
+  if (sawRegex) {
+    for (const rawTok of tokens) {
+      const tok = rawTok.toLowerCase();
+      if (tok === 'regex' || tok === 'all') continue;
+      if (/^[imsuy]+$/.test(tok) && tok.length <= 5) {
+        for (const ch of tok) if (!flags.includes(ch)) flags += ch;
+      }
+    }
+  }
+
+  return { regex: sawRegex, all: sawAll, index: sawIndex, flags };
 }
 
 // Leading-whitespace width of a line, counting a tab as 4 (matches snippet.js).
@@ -69,9 +119,10 @@ function reindent(text, width) {
     .join('\n');
 }
 
-// Locate `search` inside `content`, trying progressively looser tiers. Returns
-// { start, end, tier } on a unique match, or { error } otherwise. Strict tier
-// only: a fuzzy hit must still be unambiguous.
+// Locate `search` inside `content`, trying progressively looser tiers against
+// the default unique-match policy. Returns { start, end, tier } on a unique
+// match, or { error } otherwise. Strict tier only: a fuzzy hit must still be
+// unambiguous.
 function locate(content, search) {
   const hay = normalizeEol(content);
   const needle = normalizeEol(search);
@@ -81,30 +132,41 @@ function locate(content, search) {
   }
 
   // Tier 1: exact.
-  const exactCount = countOccurrences(hay, needle);
-  if (exactCount === 1) {
-    const start = hay.indexOf(needle);
-    return { start, end: start + needle.length, tier: 'exact' };
+  const exact = findLiteralMatches(hay, needle);
+  if (exact.length === 1) {
+    return { start: exact[0].start, end: exact[0].end, tier: 'exact' };
   }
-  if (exactCount > 1) {
-    return { error: `SEARCH block matches ${exactCount} times; must be unique` };
+  if (exact.length > 1) {
+    return { error: `SEARCH block matches ${exact.length} times; must be unique` };
   }
 
   // Tier 2: line endings + uniform indentation shift.
-  const ws = locateNormalized(hay, needle);
-  if (ws && !ws.ambiguous) return ws;
-  if (ws && ws.ambiguous) {
-    return { error: `SEARCH block matches ${ws.count} times; must be unique` };
+  const ws = locateAllNormalized(hay, needle);
+  if (ws.length === 1) return ws[0];
+  if (ws.length > 1) {
+    return { error: `SEARCH block matches ${ws.length} times; must be unique` };
   }
 
   return { error: 'SEARCH block not found in target file' };
 }
 
-// Find the line-range in `hay` whose lines equal the needle's after normalizing
-// line endings and removing each block's common indentation. Relative
-// indentation within the block is preserved, so nested structure must still
-// line up. Returns char offsets into the normalized `hay`.
-function locateNormalized(hay, needle) {
+// All non-overlapping exact occurrences of `needle` in `hay`.
+function findLiteralMatches(hay, needle) {
+  const out = [];
+  if (!needle) return out;
+  let pos = 0;
+  while ((pos = hay.indexOf(needle, pos)) !== -1) {
+    out.push({ start: pos, end: pos + needle.length });
+    pos += needle.length;
+  }
+  return out;
+}
+
+// Find every line-range in `hay` whose lines equal the needle's after
+// normalizing line endings and removing each block's common indentation.
+// Relative indentation within the block is preserved, so nested structure must
+// still line up. Returns an array (possibly empty) of char-offset matches.
+function locateAllNormalized(hay, needle) {
   const hayLines = hay.split('\n');
   const needleLines = needle.split('\n');
   // Trailing newline in the needle should not require a phantom empty line.
@@ -114,7 +176,7 @@ function locateNormalized(hay, needle) {
 
   const key = (line) => line.replace(/\s+$/, '');
   const target = dedent(needleLines.join('\n')).split('\n').map(key);
-  if (target.every((l) => l === '')) return null;
+  if (target.every((l) => l === '')) return [];
 
   const hayNorm = hayLines.map(key);
   const matches = [];
@@ -124,22 +186,18 @@ function locateNormalized(hay, needle) {
     const windowText = hayLines.slice(i, i + target.length).join('\n');
     const window = dedent(windowText).split('\n').map(key);
     if (window.length === target.length && window.every((l, j) => l === target[j])) {
-      matches.push(i);
+      const endLine = i + target.length - 1;
+      matches.push({
+        start: lineStartOffset(hayLines, i),
+        end: lineStartOffset(hayLines, endLine) + hayLines[endLine].length,
+        tier: 'whitespace',
+        startLine: i,
+        endLine,
+        indentWidth: indentWidth(hayLines[i] || ''),
+      });
     }
   }
-  if (matches.length === 0) return null;
-  if (matches.length > 1) return { ambiguous: true, count: matches.length };
-
-  const startLine = matches[0];
-  const endLine = startLine + target.length - 1;
-  return {
-    start: lineStartOffset(hayLines, startLine),
-    end: lineStartOffset(hayLines, endLine) + hayLines[endLine].length,
-    tier: 'whitespace',
-    startLine,
-    endLine,
-    indentWidth: indentWidth(hayLines[startLine] || ''),
-  };
+  return matches;
 }
 
 function lineStartOffset(lines, index) {
@@ -211,6 +269,24 @@ function parseEdits(text) {
   const src = normalizeEol(text);
   const edits = [];
   let match;
+
+  // Workspace-wide renames first: they carry no FILE: header, so the regular
+  // block scanner deliberately skips them.
+  SOURCE_RENAME_RE.lastIndex = 0;
+  while ((match = SOURCE_RENAME_RE.exec(src)) !== null) {
+    const oldText = match[2];
+    const newText = match[3];
+    if (!oldText.trim()) continue;
+    const include = (match[1] || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const edit = { file: '', oldText, newText, action: 'replace-in-sources', include };
+    const policy = parseMatchPolicy(match[4]);
+    if (policy) edit.policy = policy;
+    edits.push(edit);
+  }
+
   BLOCK_RE.lastIndex = 0;
   while ((match = BLOCK_RE.exec(src)) !== null) {
     const file = (match[1] || match[2] || '').trim();
@@ -218,7 +294,10 @@ function parseEdits(text) {
     const oldText = match[3];
     const newText = match[4];
     const action = oldText.trim() === '' ? 'create' : (newText.trim() === '' ? 'delete-code' : 'replace');
-    edits.push({ file, oldText, newText, action });
+    const edit = { file, oldText, newText, action };
+    const policy = parseMatchPolicy(match[5]);
+    if (policy) edit.policy = policy;
+    edits.push(edit);
   }
 
   DELETE_FILE_RE.lastIndex = 0;
@@ -234,6 +313,9 @@ function parseEdits(text) {
 // Resolve a target file for an edit. `create` targets may not exist yet; every
 // other action requires an existing file located inside a workspace.
 function resolveTarget(e, workspaces) {
+  if (e.action === 'replace-in-sources') {
+    return { error: 'Workspace rename must be expanded before validation' };
+  }
   if (e.action === 'create') {
     // Prefer the first workspace for a not-yet-existing relative path.
     if (path.isAbsolute(e.file)) {
@@ -284,15 +366,17 @@ function validateEdit(e, workspaces = []) {
     }
 
     const content = fs.readFileSync(absPath, 'utf8');
-    const match = locate(content, e.oldText);
-    if (match.error) return { ...e, absPath, error: match.error };
+    const resolved = resolveMatches(content, e);
+    if (resolved.error) return { ...e, absPath, error: resolved.error };
 
+    const first = resolved.ops[0];
     return {
       ...e,
       absPath,
       ok: true,
-      tier: match.tier,
-      match: { start: match.start, end: match.end, tier: match.tier, indentWidth: match.indentWidth },
+      tier: resolved.tier,
+      ops: resolved.ops,
+      match: { start: first.start, end: first.end, tier: first.tier, indentWidth: first.indentWidth },
     };
   } catch (err) {
     return { ...e, absPath, error: err.message };
@@ -315,6 +399,119 @@ function replacementFor(e, match) {
     }
   }
   return next;
+}
+
+// Resolve an edit against `content` under its match policy. Returns a list of
+// ordered replacement operations [{ start, end, text, tier }] or { error }.
+// The default policy keeps the original unique-match contract exactly.
+function resolveMatches(content, e) {
+  const hay = normalizeEol(content);
+  const needle = normalizeEol(e.oldText);
+  const policy = e.policy || null;
+
+  if (policy && policy.regex) {
+    return resolveRegexMatches(hay, needle, e, policy);
+  }
+
+  if (!needle) return { error: 'SEARCH block is empty' };
+
+  let tier = 'exact';
+  let matches = findLiteralMatches(hay, needle);
+  if (matches.length === 0) {
+    matches = locateAllNormalized(hay, needle);
+    tier = 'whitespace';
+    if (matches.length === 0) return { error: 'SEARCH block not found in target file' };
+  }
+
+  if (policy && policy.index) {
+    if (policy.index > matches.length) {
+      return { error: `SEARCH block occurrence #${policy.index} not found (file has ${matches.length})` };
+    }
+    matches = [matches[policy.index - 1]];
+  } else if (policy && policy.all) {
+    if (matches.length > MAX_REPLACE_ALL) {
+      return { error: `REPLACE ALL matched ${matches.length} times (limit ${MAX_REPLACE_ALL}); narrow the SEARCH or scope` };
+    }
+  } else if (matches.length > 1) {
+    return { error: `SEARCH block matches ${matches.length} times; must be unique` };
+  }
+
+  const ops = matches.map((m) => ({
+    start: m.start,
+    end: m.end,
+    tier,
+    indentWidth: m.indentWidth,
+    text: replacementFor(e, { tier, indentWidth: m.indentWidth }),
+  }));
+  return { ops, tier };
+}
+
+function resolveRegexMatches(hay, needle, e, policy) {
+  if (!needle) return { error: 'SEARCH block is empty' };
+  let re;
+  try {
+    re = new RegExp(needle, regexFlags(policy.flags));
+  } catch (err) {
+    return { error: `Invalid SEARCH regex: ${err.message}` };
+  }
+
+  const found = [];
+  let m;
+  re.lastIndex = 0;
+  while ((m = re.exec(hay)) !== null) {
+    // A zero-length match cannot advance lastIndex; skip it.
+    if (m[0] === '') { re.lastIndex++; continue; }
+    found.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      text: expandRegexReplacement(e.newText, m),
+    });
+    if (found.length > MAX_REPLACE_ALL) {
+      return { error: `REPLACE ALL matched more than ${MAX_REPLACE_ALL} times; narrow the SEARCH or scope` };
+    }
+  }
+  if (found.length === 0) return { error: 'SEARCH regex found no matches in target file' };
+
+  let ops = found;
+  if (policy.index) {
+    if (policy.index > found.length) {
+      return { error: `SEARCH regex occurrence #${policy.index} not found (file has ${found.length})` };
+    }
+    ops = [found[policy.index - 1]];
+  } else if (!policy.all && found.length > 1) {
+    return { error: `SEARCH regex matches ${found.length} times; use a unique pattern or REGEX ALL` };
+  }
+  return { ops: ops.map((o) => ({ ...o, tier: 'regex' })), tier: 'regex' };
+}
+
+function regexFlags(flags) {
+  const valid = 'imsuy';
+  let out = 'g';
+  for (const ch of String(flags || '').toLowerCase()) {
+    if (valid.includes(ch) && !out.includes(ch)) out += ch;
+  }
+  return out;
+}
+
+// Expand `$1`…`$9`, `$&`, and `$$` in a regex replacement from an exec match.
+function expandRegexReplacement(template, m) {
+  return String(template == null ? '' : template).replace(/\$(\$|&|\d{1,2})/g, (full, tok) => {
+    if (tok === '$') return '$';
+    if (tok === '&') return m[0];
+    const n = Number(tok);
+    return n < m.length && m[n] != null ? m[n] : full;
+  });
+}
+
+// Apply resolved operations to `content`, splicing from the end so earlier
+// offsets stay valid.
+function applyOps(content, ops) {
+  let out = content;
+  const ordered = [...(ops || [])].sort((a, b) => b.start - a.start);
+  for (const op of ordered) {
+    out = out.slice(0, op.start) + op.text + out.slice(op.end);
+  }
+  return out;
 }
 
 // Apply one validated edit. Does not re-validate; callers pass the result of
@@ -344,16 +541,14 @@ function applyOne(e) {
     const bakPath = `${e.absPath}.Aide-${stamp}-${++backupSeq}.bak`;
     fs.writeFileSync(bakPath, content, 'utf8');
 
-    const start = e.match.start;
-    const end = e.match.end;
-    const updated = content.slice(0, start) + replacementFor(e, e.match) + content.slice(end);
+    const updated = applyOps(content, e.ops);
     fs.writeFileSync(e.absPath, updated, 'utf8');
     return {
       file: e.file,
       absPath: e.absPath,
       ok: true,
       action: e.action,
-      tier: e.match.tier,
+      tier: e.tier || (e.ops[0] && e.ops[0].tier),
       bakPath,
     };
   } catch (err) {
@@ -397,8 +592,7 @@ function previewEdits(validatedEdits) {
         return { ...base, ok: true, diff: diffStrings(content, '', e.file) };
       }
       const content = fs.readFileSync(e.absPath, 'utf8');
-      const updated =
-        content.slice(0, e.match.start) + replacementFor(e, e.match) + content.slice(e.match.end);
+      const updated = applyOps(content, e.ops);
       return { ...base, ok: true, diff: diffStrings(content, updated, e.file) };
     } catch (err) {
       return { ...base, ok: false, error: err.message, diff: null };
@@ -492,10 +686,39 @@ FILE: path/to/file.ext
 6. Deleting Files or Code:
    - To delete a whole file, write a standalone line: ACTION: DELETE FILE: path/to/file.ext
    - To delete a block of code within a file, keep the target code in SEARCH and leave the REPLACE section blank.
-7. No Unrequested Changes: Do not refactor, clean up, or change any code outside the user's explicit request.`;
+7. No Unrequested Changes: Do not refactor, clean up, or change any code outside the user's explicit request.
+8. Replacing Every Occurrence: append ALL after the REPLACE marker to replace every occurrence of the SEARCH text, e.g. \`>>>>>>> REPLACE ALL\`. Use \`>>>>>>> REPLACE #2\` to target the 2nd occurrence. Without a modifier the SEARCH must still match exactly once.
+9. Regular Expressions: append REGEX (optionally with ALL or #N and i/m/s flags) to treat SEARCH as a regular expression, e.g. \`>>>>>>> REPLACE REGEX ALL\` or \`>>>>>>> REPLACE REGEX i\`. Capture groups $1…$9, $& and $$ are expanded in the replacement.
+10. Workspace-Wide Renames: to change a literal or pattern across many files at once, use a standalone block with no FILE header:
+ACTION: REPLACE ALL IN SOURCES
+INCLUDE: ui/*.html, main.js, package.json
+<<<<<<< SEARCH
+\\bOldName\\b
+=======
+NewName
+>>>>>>> REPLACE REGEX ALL
+INCLUDE is an optional comma-separated glob list; omit it to search every indexed file. tests/, node_modules/, .git/ and .Aide-*.bak restore points are skipped by default.`;
+
+// Closing reminder appended after the file/context blocks. Repeating the output
+// contract last exploits recency bias; `notes` (from refinePrompt) add task
+// guardrails and target anchors without duplicating the format spec here.
+function buildEditReminder(notes = []) {
+  const bullets = (Array.isArray(notes) ? notes : [])
+    .map((n) => String(n || '').trim())
+    .filter(Boolean)
+    .map((n) => `- ${n}`);
+  const format =
+    '- Every change MUST use a FILE: <relative-file-path> header followed by ' +
+    '<<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks, with the SEARCH content ' +
+    'matching the file exactly.';
+  return `REMINDER (do not ignore):\n${[...bullets, format].join('\n')}`;
+}
 
 function buildEditPrompt(instruction, loadedFiles, opts = {}) {
   let prompt = `You are editing existing code. Below are the files to edit, followed by instructions.\n\n`;
+  if (opts.preamble && String(opts.preamble).trim()) {
+    prompt += `Guidance for this edit:\n${String(opts.preamble).trim()}\n\n`;
+  }
   if (opts.fromPlan) {
     prompt += `Goal: Apply the plan discussed previously according to the user instruction below.\n`;
   }
@@ -514,11 +737,60 @@ CRITICAL:
 1. Every SEARCH block must match existing code EXACTLY, including spaces and indentation.
 2. Provide enough context lines in SEARCH blocks so each block matches uniquely in the file.
 3. Do not omit any necessary code inside replacement blocks.
+4. To replace many occurrences, append ALL to the REPLACE marker; for patterns use REGEX ALL. To rename across files, use a standalone \`ACTION: REPLACE ALL IN SOURCES\` block with an optional \`INCLUDE:\` glob list.
 
 FILES TO EDIT:\n\n`;
 
   for (const f of loadedFiles) {
     prompt += `=== File: ${f.relPath} ===\n\`\`\`\n${f.content}\n\`\`\`\n\n`;
+  }
+
+  if (Array.isArray(opts.reminder) && opts.reminder.length) {
+    prompt += `\n${buildEditReminder(opts.reminder)}\n`;
+  }
+
+  return prompt;
+}
+
+// Build an edit prompt whose context is packed snippets rather than whole
+// files. Used when the model only needs the declarations it will change.
+function buildEditPromptFromPack(instruction, items = [], opts = {}) {
+  let prompt = `You are editing existing code. The relevant declarations are provided below; change only what the instructions require.\n\n`;
+  if (opts.preamble && String(opts.preamble).trim()) {
+    prompt += `Guidance for this edit:\n${String(opts.preamble).trim()}\n\n`;
+  }
+  prompt += `User Instructions:\n${instruction || '(Apply the plan from your previous response.)'}\n\n`;
+  prompt += `For each modification required, output EXACT SEARCH/REPLACE blocks using this format:
+
+FILE: <relative-file-path>
+<<<<<<< SEARCH
+[exact contents from the file to replace]
+=======
+[new replacement contents]
+>>>>>>> REPLACE
+
+CRITICAL:
+1. Every SEARCH block must match existing code EXACTLY, including spaces and indentation.
+2. Provide enough context lines in SEARCH blocks so each block matches uniquely in the file.
+3. Do not omit any necessary code inside replacement blocks.
+4. To replace many occurrences, append ALL to the REPLACE marker; for patterns use REGEX ALL. To rename across files, use a standalone \`ACTION: REPLACE ALL IN SOURCES\` block with an optional \`INCLUDE:\` glob list.
+
+RELEVANT CONTEXT:\n\n`;
+
+  for (const it of items) {
+    if (!it || !it.relPath) continue;
+    const range = it.startLine === it.endLine
+      ? `L${it.startLine}`
+      : `L${it.startLine}-L${it.endLine}`;
+    prompt += `=== File: ${it.relPath} (${range}) ===\n`;
+    if (it.imports && String(it.imports).trim()) {
+      prompt += `${it.imports}\n`;
+    }
+    prompt += `\`\`\`\n${it.body || ''}\n\`\`\`\n\n`;
+  }
+
+  if (Array.isArray(opts.reminder) && opts.reminder.length) {
+    prompt += `\n${buildEditReminder(opts.reminder)}\n`;
   }
 
   return prompt;
@@ -527,14 +799,21 @@ FILES TO EDIT:\n\n`;
 module.exports = {
   BLOCK_RE,
   DELETE_FILE_RE,
+  SOURCE_RENAME_RE,
   MATCH_TIERS,
+  MAX_REPLACE_ALL,
   DEFAULT_EDIT_PROMPT,
   countOccurrences,
+  parseMatchPolicy,
   isInsideWorkspace,
   resolveInWorkspace,
   relativeToAnyWorkspace,
   parseEdits,
   locate,
+  locateAllNormalized,
+  findLiteralMatches,
+  resolveMatches,
+  applyOps,
   validateEdit,
   validateEdits,
   applyOne,
@@ -542,4 +821,6 @@ module.exports = {
   previewEdits,
   diffStrings,
   buildEditPrompt,
+  buildEditPromptFromPack,
+  buildEditReminder,
 };

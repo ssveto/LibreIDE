@@ -177,6 +177,119 @@ describe('IPC: preview-edits', () => {
   });
 });
 
+describe('IPC: prompt library', () => {
+  it('lists built-in prompts for both scopes', async () => {
+    await boot();
+    const edit = await app.invoke('list-prompts', 'edit');
+    const pack = await app.invoke('list-prompts', 'pack');
+    expect(edit.ok).toBe(true);
+    expect(edit.prompts.some((p) => p.scope === 'edit' && p.builtin)).toBe(true);
+    expect(pack.prompts.some((p) => p.scope === 'pack' && p.builtin)).toBe(true);
+  });
+
+  it('saves, lists and deletes a custom prompt', async () => {
+    await boot();
+    const saved = await app.invoke('save-prompt', {
+      scope: 'pack',
+      name: 'My pack prompt',
+      text: 'EXPLAIN_THIS',
+    });
+    expect(saved.ok).toBe(true);
+    expect(saved.prompt.id).toBeTruthy();
+
+    const listed = await app.invoke('list-prompts', 'pack');
+    expect(listed.prompts.some((p) => p.text === 'EXPLAIN_THIS')).toBe(true);
+
+    const del = await app.invoke('delete-prompt', saved.prompt.id);
+    expect(del.ok).toBe(true);
+    expect(del.deleted).toBe(true);
+    const after = await app.invoke('list-prompts', 'pack');
+    expect(after.prompts.some((p) => p.text === 'EXPLAIN_THIS')).toBe(false);
+  });
+
+  it('persists the pack prompt across calls', async () => {
+    await boot();
+    await app.invoke('set-pack-prompt', 'KEEP_ME_7');
+    expect(await app.invoke('get-pack-prompt')).toBe('KEEP_ME_7');
+    expect(app.readSettings().packPrompt).toBe('KEEP_ME_7');
+  });
+});
+
+// The file indexer runs asynchronously after boot; poll until every named file
+// has been indexed so the rename has something to expand against.
+async function waitForIndexed(app, relPaths) {
+  const deadline = Date.now() + 8000;
+  let last = [];
+  while (Date.now() < deadline) {
+    const files = await app.invoke('list-indexed-files');
+    last = files.map((f) => f.relPath);
+    const have = new Set(last);
+    if (relPaths.every((r) => have.has(r))) return files.length;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`index missing files: ${relPaths.join(', ')}; saw ${last.join(', ')}`);
+}
+
+describe('IPC: workspace-wide source rename', () => {
+  it('previews then applies a REPLACE ALL IN SOURCES block', async () => {
+    // Populate the workspace before boot so the initial buildIndex() sees the
+    // files; the mocked chokidar watcher does not reliably pick up later writes.
+    ws = makeWorkspace();
+    write(ws, 'a.js', 'const Aide = 1;\n');
+    write(ws, 'b.js', 'export const Aide = 2;\n');
+    app = await launchMain({
+      settings: { workspaces: [ws], activeService: 'deepseek', sidePanelWidth: null },
+    });
+    await waitForIndexed(app, ['a.js', 'b.js']);
+
+    const raw = [
+      'ACTION: REPLACE ALL IN SOURCES',
+      'INCLUDE: a.js, b.js',
+      '<<<<<<< SEARCH',
+      'Aide',
+      '=======',
+      'WebChat Libre',
+      '>>>>>>> REPLACE ALL',
+    ].join('\n');
+
+    const preview = await app.invoke('preview-edits', raw);
+    expect(preview.ok).toBe(true);
+    expect(preview.valid).toBe(2);
+    // Nothing written by the preview.
+    expect(read(ws, 'a.js')).toContain('Aide');
+
+    const res = await app.invoke('apply-edits-from-text', raw);
+    expect(res.ok).toBe(true);
+    expect(read(ws, 'a.js')).toBe('const WebChat Libre = 1;\n');
+    expect(read(ws, 'b.js')).toBe('export const WebChat Libre = 2;\n');
+  });
+
+  it('confines the rename to tagged files when Edit mode has a set', async () => {
+    ws = makeWorkspace();
+    write(ws, 'a.js', 'Aide\n');
+    write(ws, 'b.js', 'Aide\n');
+    app = await launchMain({
+      settings: { workspaces: [ws], activeService: 'deepseek', sidePanelWidth: null },
+    });
+    await waitForIndexed(app, ['a.js', 'b.js']);
+    await app.invoke('set-edit-mode', true);
+    await app.send('tag-file', path.join(ws, 'a.js'));
+
+    const raw = [
+      'ACTION: REPLACE ALL IN SOURCES',
+      '<<<<<<< SEARCH',
+      'Aide',
+      '=======',
+      'X',
+      '>>>>>>> REPLACE ALL',
+    ].join('\n');
+    const res = await app.invoke('apply-edits-from-text', raw);
+    expect(res.ok).toBe(true);
+    expect(read(ws, 'a.js')).toBe('X\n');
+    expect(read(ws, 'b.js')).toBe('Aide\n');
+  });
+});
+
 describe('IPC: insert-into-chat', () => {
   it('errors when the active service has no chat view', async () => {
     await boot({

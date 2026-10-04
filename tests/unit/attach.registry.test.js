@@ -10,6 +10,9 @@ describe('attach adapter registry', () => {
     expect(getAdapter('kimi').id).toBe('kimi');
     expect(getAdapter('chatgpt').id).toBe('chatgpt');
     expect(getAdapter('claude').id).toBe('claude');
+    expect(getAdapter('qwen').id).toBe('qwen');
+    expect(getAdapter('mistral').id).toBe('mistral');
+    expect(getAdapter('minimax').id).toBe('minimax');
   });
 
   it('resolves by URL host', () => {
@@ -20,6 +23,9 @@ describe('attach adapter registry', () => {
     expect(getAdapter('https://chatgpt.com/').id).toBe('chatgpt');
     expect(getAdapter('https://chat.openai.com/').id).toBe('chatgpt');
     expect(getAdapter('https://claude.ai/chat/1').id).toBe('claude');
+    expect(getAdapter('https://chat.qwen.ai/').id).toBe('qwen');
+    expect(getAdapter('https://chat.mistral.ai/').id).toBe('mistral');
+    expect(getAdapter('https://chat.minimax.io/').id).toBe('minimax');
   });
 
   it('returns null for unknown services', () => {
@@ -29,9 +35,10 @@ describe('attach adapter registry', () => {
     expect(getAdapter(undefined)).toBeNull();
   });
 
-  it('exposes exactly the six live services', () => {
+  it('exposes exactly the nine live services', () => {
     expect(ADAPTERS.map((a) => a.id).sort()).toEqual([
       'chatgpt', 'claude', 'deepseek', 'gemini', 'glm', 'kimi',
+      'minimax', 'mistral', 'qwen',
     ]);
   });
 

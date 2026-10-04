@@ -1,15 +1,15 @@
 const { test, expect } = require('@playwright/test');
 const { launchApp } = require('./helpers/app.cjs');
 
-// chat-preload forwards captured login credentials to main via window.postMessage,
-// but ONLY when the message carries the per-view nonce passed through
-// additionalArguments. A script on the third-party page cannot read the nonce,
-// so a forged message without it must be ignored.
+// Credential capture now lives entirely in the isolated preload world: the page
+// cannot read the captured values, and it cannot reach ipcRenderer. The old
+// window.postMessage + nonce bridge (and its `window.__aide*` globals) is gone,
+// so a page-level forgery must have no effect.
 //
 // We observe the forward by registering an extra ipcMain listener in the test —
-// this isolates the nonce bridge from the (host-keyring-dependent) persistence
-// path, which cannot save when safeStorage falls back to `basic_text`.
-test.describe('credential capture nonce bridge', () => {
+// this isolates the bridge from the (host-keyring-dependent) persistence path,
+// which cannot save when safeStorage falls back to `basic_text`.
+test.describe('credential capture (isolated preload)', () => {
   let ctx = null;
 
   test.afterEach(async () => {
@@ -28,33 +28,43 @@ test.describe('credential capture nonce bridge', () => {
 
   const captured = () => ctx.app.evaluate(() => globalThis.__capturedCreds || []);
 
-  test('ignores a credential message with the wrong nonce', async () => {
+  // Type into the fixture login form and submit it. The fixture removes the
+  // password field on submit, which is the watcher's "logged in" signal.
+  function submitFixtureLogin(email, password) {
+    return ctx.evalChat(
+      'deepseek',
+      `(() => {
+        const e = document.getElementById('login-email');
+        const p = document.getElementById('login-pass');
+        if (!e || !p) return false;
+        e.value = ${JSON.stringify(email)};
+        p.value = ${JSON.stringify(password)};
+        e.dispatchEvent(new Event('input', { bubbles: true }));
+        p.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('login-btn').click();
+        return true;
+      })()`
+    );
+  }
+
+  test('ignores a credential payload forged by page script', async () => {
     ctx = await launchApp();
     await capture();
 
-    await ctx.postToChat('deepseek', {
-      __aide_nonce: 'forged-nonce',
-      type: 'credentials',
-      email: 'attacker@example.com',
-      password: 'hunter2',
-    });
-    await ctx.window.waitForTimeout(600);
+    await ctx.evalChat(
+      'deepseek',
+      `window.postMessage({ type: 'credentials', email: 'attacker@example.com', password: 'hunter2' }, '*'); true;`
+    );
+    await ctx.window.waitForTimeout(1200);
 
     expect(await captured()).toEqual([]);
   });
 
-  test('forwards a credential message with the correct nonce', async () => {
+  test('forwards credentials typed into the login form', async () => {
     ctx = await launchApp();
     await capture();
-    const nonces = await ctx.nonces();
-    expect(nonces.deepseek).toBeTruthy();
 
-    await ctx.postToChat('deepseek', {
-      __aide_nonce: nonces.deepseek,
-      type: 'credentials',
-      email: 'user@example.com',
-      password: 's3cret',
-    });
+    expect(await submitFixtureLogin('user@example.com', 's3cret')).toBe(true);
 
     await expect.poll(captured, { timeout: 8000 }).toHaveLength(1);
     expect((await captured())[0]).toMatchObject({
@@ -72,14 +82,8 @@ test.describe('credential capture nonce bridge', () => {
     test.skip(available, 'host keychain available; refusal path covered by IPC tests');
 
     await ctx.setMessageBox(0); // would Save if it got that far
-    const nonces = await ctx.nonces();
-    await ctx.postToChat('deepseek', {
-      __aide_nonce: nonces.deepseek,
-      type: 'credentials',
-      email: 'user@example.com',
-      password: 's3cret',
-    });
-    await ctx.window.waitForTimeout(500);
+    await submitFixtureLogin('user@example.com', 's3cret');
+    await ctx.window.waitForTimeout(3500);
 
     expect(await ctx.window.evaluate(() => window.api.hasCredentials('deepseek'))).toBe(false);
   });

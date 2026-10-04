@@ -1,0 +1,11 @@
+{
+  "_comment": "Example query file for a real-corpus benchmark run. Copy and edit for your repo. Each case maps a natural-language or keyword query to the files that SHOULD appear in the context pack.",
+  "cases": [
+    { "query": "renewAuth", "files": ["src/auth.js"] },
+    { "query": "refresh the session token when it expires", "files": ["src/auth.js", "src/session.js"] },
+    { "query": "stop a request when the login is stale", "files": ["src/session.js"] },
+    { "query": "compute a digest for credentials", "files": ["src/crypto.js"] },
+    { "query": "put something in the shopping basket", "files": ["src/cart.js"] },
+    { "query": "draw pixels on a canvas", "files": ["src/render.js"] }
+  ]
+}

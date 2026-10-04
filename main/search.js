@@ -47,7 +47,30 @@ function buildFlags(opts) {
   return flags;
 }
 
-function buildRgArgs(opts, roots) {
+// Translate the user's unchecked Sources & files paths into ripgrep exclude
+// globs. rg globs match relative to each search root, so absolute paths are
+// converted to a suffix pattern (`!**/rel`); `**/rel` also excludes the
+// contents when `rel` names a directory.
+function buildExcludeGlobs(disabledPaths, roots) {
+  const globs = [];
+  const seen = new Set();
+  for (const raw of disabledPaths || []) {
+    if (!raw) continue;
+    const abs = path.resolve(raw);
+    for (const root of roots || []) {
+      const rel = path.relative(root, abs);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      const glob = '!**/' + rel.split(path.sep).join('/');
+      if (!seen.has(glob)) {
+        seen.add(glob);
+        globs.push(glob);
+      }
+    }
+  }
+  return globs;
+}
+
+function buildRgArgs(opts, roots, excludeGlobs = []) {
   const args = ['--json', '--line-number', '--no-heading', '--no-messages',
     '--max-filesize', '2M'];
   if (!opts.regex) args.push('--fixed-strings');
@@ -55,22 +78,24 @@ function buildRgArgs(opts, roots) {
   if (opts.wholeWord) args.push('--word-regexp');
   args.push('--regexp', opts.query);
   for (const g of IGNORE_GLOBS) args.push('--glob', g);
+  for (const g of excludeGlobs) args.push('--glob', g);
   for (const r of roots) args.push(r);
   return args;
 }
 
 // Human-readable, copy-pasteable equivalent of what rg actually ran.
-function buildDisplayCommand(opts, roots) {
+function buildDisplayCommand(opts, roots, excludeGlobs = []) {
   const parts = ['rg', ...buildFlags(opts)];
   for (const g of IGNORE_GLOBS) parts.push('--glob', shellQuote(g));
+  for (const g of excludeGlobs) parts.push('--glob', shellQuote(g));
   parts.push('-e', shellQuote(opts.query));
   for (const r of roots) parts.push(shellQuote(r));
   return parts.join(' ');
 }
 
-function runRipgrep(opts, roots) {
+function runRipgrep(opts, roots, excludeGlobs = []) {
   return new Promise((resolve) => {
-    const args = buildRgArgs(opts, roots);
+    const args = buildRgArgs(opts, roots, excludeGlobs);
     let child;
     try {
       child = spawn('rg', args, { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -97,7 +122,9 @@ function runRipgrep(opts, roots) {
     };
 
     child.stdout.on('data', (chunk) => {
-      if (done) return;
+      // Stop consuming once finished or once the result cap is reached; a
+      // SIGKILL can still be in flight, so further queued chunks may arrive.
+      if (done || hits.length >= MAX_RESULTS) return;
       buffer += chunk.toString('utf8');
 
       let nl;
@@ -200,9 +227,12 @@ function relativeToRoots(filePath, roots) {
 
 /**
  * Runs the search (ripgrep if available, else the JS index scan) and attaches
- * the enclosing-code snippet to every hit.
+ * the enclosing-code snippet to every hit. `disabledPaths` are the paths the
+ * user unchecked in Sources & files; they are excluded (and results are also
+ * filtered to the indexed selection) so search and context packs only ever see
+ * the files the user chose to include.
  */
-async function searchWorkspace({ opts, roots, files }) {
+async function searchWorkspace({ opts, roots, files, disabledPaths }) {
   const query = String(opts.query || '');
   if (!query.trim()) {
     return { ok: true, engine: 'rg', command: null, roots, results: [], truncated: false };
@@ -217,11 +247,12 @@ async function searchWorkspace({ opts, roots, files }) {
       note: 'no workspace folders' };
   }
 
+  const excludeGlobs = buildExcludeGlobs(disabledPaths, validRoots);
   const usingRg = isRipgrepAvailable();
-  const command = buildDisplayCommand(opts, validRoots);
+  const command = buildDisplayCommand(opts, validRoots, excludeGlobs);
 
   const scan = usingRg
-    ? await runRipgrep(opts, validRoots)
+    ? await runRipgrep(opts, validRoots, excludeGlobs)
     : scanWithIndex(files, opts);
 
   if (scan.error && (!scan.hits || scan.hits.length === 0)) {
@@ -229,11 +260,19 @@ async function searchWorkspace({ opts, roots, files }) {
       results: [], truncated: false, error: scan.error };
   }
 
+  // Authoritative selection: the file index already excludes disabled paths.
+  // Filtering here keeps the rg engine consistent with the JS fallback even
+  // when an exclude glob cannot be derived.
+  const allowed = Array.isArray(files)
+    ? new Set(files.map((f) => f && f.path && path.resolve(f.path)).filter(Boolean))
+    : null;
+
   const contentCache = new Map();
   const snippetCache = new Map();
   const results = [];
 
   for (const hit of scan.hits) {
+    if (allowed && !allowed.has(path.resolve(hit.path))) continue;
     const relPath = hit.relPath || relativeToRoots(hit.path, validRoots);
     const ext = path.extname(hit.path);
 
@@ -284,5 +323,6 @@ module.exports = {
   searchWorkspace,
   isRipgrepAvailable,
   buildDisplayCommand,
+  buildExcludeGlobs,
   MAX_RESULTS,
 };

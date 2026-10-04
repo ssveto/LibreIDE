@@ -272,59 +272,73 @@ async function attachFileToService(wc, service, filePath) {
     return { success: false, error: `File is not readable: ${filePath} (${err.message})` };
   }
 
+  // Only close a debugger session we opened ourselves: another operation may
+  // already be using CDP, and tearing it down would break that operation.
+  let attachedHere = false;
   try {
-    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+    if (!wc.debugger.isAttached()) {
+      wc.debugger.attach('1.3');
+      attachedHere = true;
+    }
   } catch (err) {
     return { success: false, error: `Debugger attach failed: ${err.message}` };
   }
 
   try {
-    await wc.debugger.sendCommand('DOM.enable');
-    await wc.debugger.sendCommand('Runtime.enable');
-    await wc.debugger.sendCommand('Page.enable');
-  } catch (err) {
-    return { success: false, error: `CDP domain enable failed: ${err.message}` };
-  }
-
-  const forceLegacy = process.env.ATTACH_FORCE_LEGACY === '1';
-
-  if (DEBUG) {
     try {
-      log('composer probe', JSON.stringify(await probeComposer(wc)));
+      await wc.debugger.sendCommand('DOM.enable');
+      await wc.debugger.sendCommand('Runtime.enable');
+      await wc.debugger.sendCommand('Page.enable');
     } catch (err) {
-      log('composer probe failed:', err.message);
+      return { success: false, error: `CDP domain enable failed: ${err.message}` };
+    }
+
+    const forceLegacy = process.env.ATTACH_FORCE_LEGACY === '1';
+
+    if (DEBUG) {
+      try {
+        log('composer probe', JSON.stringify(await probeComposer(wc)));
+      } catch (err) {
+        log('composer probe failed:', err.message);
+      }
+    }
+
+    // Tier 1: trusted drag via CDP — real file paths, trusted events, no site
+    // menu. Preferred path: most reliable, and Gemini's drop target is known.
+    let tier1MissReason = 'ATTACH_FORCE_LEGACY';
+    if (!forceLegacy) {
+      const trusted = await tryTrustedDragDrop(wc, adapter, filePath);
+      if (trusted.success) {
+        log(
+          `attached via ${trusted.method} ` +
+          `(verified=${trusted.verified}, target=${trusted.target})`
+        );
+        await logPostAttachProbe(wc);
+        return trusted;
+      }
+      if (trusted.dispatched) {
+        // The drop landed but couldn't be verified. Do NOT run Tier 2 on top —
+        // that risks attaching the file twice. Surface the failure instead, and
+        // log the post-attach DOM so the successSelector can be fixed.
+        log(`tier 1 (trusted drag) unverified: ${trusted.reason}`);
+        await logPostAttachProbe(wc);
+        return { success: false, error: `${adapter.id}: ${trusted.reason}` };
+      }
+      tier1MissReason = trusted.reason;
+      log(`tier 1 (trusted drag) missed: ${tier1MissReason}`);
+    }
+
+    // Tier 2: legacy CDP ladder (opens site menus).
+    const legacyResult = await legacyCdpAttach(wc, adapter, filePath, tier1MissReason);
+    log(`tier 2 result: ${legacyResult.success ? legacyResult.method : legacyResult.error}`);
+    return legacyResult;
+  } finally {
+    // A persistently attached debugger (Runtime.enable and friends) is itself a
+    // detectable "DevTools is open" signal. Drop it as soon as we're done.
+    if (attachedHere) {
+      try { wc.debugger.detach(); } catch (err) {}
     }
   }
-
-  // Tier 1: trusted drag via CDP — real file paths, trusted events, no site
-  // menu. Preferred path: most reliable, and Gemini's drop target is known.
-  let tier1MissReason = 'ATTACH_FORCE_LEGACY';
-  if (!forceLegacy) {
-    const trusted = await tryTrustedDragDrop(wc, adapter, filePath);
-    if (trusted.success) {
-      log(
-        `attached via ${trusted.method} ` +
-        `(verified=${trusted.verified}, target=${trusted.target})`
-      );
-      await logPostAttachProbe(wc);
-      return trusted;
-    }
-    if (trusted.dispatched) {
-      // The drop landed but couldn't be verified. Do NOT run Tier 2 on top —
-      // that risks attaching the file twice. Surface the failure instead, and
-      // log the post-attach DOM so the successSelector can be fixed.
-      log(`tier 1 (trusted drag) unverified: ${trusted.reason}`);
-      await logPostAttachProbe(wc);
-      return { success: false, error: `${adapter.id}: ${trusted.reason}` };
-    }
-    tier1MissReason = trusted.reason;
-    log(`tier 1 (trusted drag) missed: ${tier1MissReason}`);
-  }
-
-  // Tier 2: legacy CDP ladder (opens site menus).
-  const legacyResult = await legacyCdpAttach(wc, adapter, filePath, tier1MissReason);
-  log(`tier 2 result: ${legacyResult.success ? legacyResult.method : legacyResult.error}`);
-  return legacyResult;
 }
 
 

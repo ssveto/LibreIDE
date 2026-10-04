@@ -13,6 +13,9 @@ function getActiveService(url) {
     if (host.includes('kimi.com') || host.includes('moonshot.cn')) return 'kimi';
     if (host.endsWith('chatgpt.com') || host.endsWith('chat.openai.com')) return 'chatgpt';
     if (host.endsWith('claude.ai')) return 'claude';
+    if (host.endsWith('qwen.ai')) return 'qwen';
+    if (host.endsWith('mistral.ai')) return 'mistral';
+    if (host.endsWith('minimax.io')) return 'minimax';
     return 'unknown';
   } catch {
     return 'unknown';

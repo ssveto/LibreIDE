@@ -22,6 +22,9 @@
       <button id="btnKimi" class="service-btn">Kimi</button>
       <button id="btnClaude" class="service-btn">Claude</button>
       <button id="btnChatgpt" class="service-btn">ChatGPT</button>
+      <button id="btnQwen" class="service-btn">Qwen</button>
+      <button id="btnMistral" class="service-btn">Mistral</button>
+      <button id="btnMinimax" class="service-btn">MiniMax</button>
     </div>
 
     <select id="serviceSelect" class="toolbar-select hidden" aria-label="AI service"></select>
@@ -56,6 +59,15 @@
            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M12 20h9"></path>
         <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+      </svg>
+    </button>
+
+    <button id="packBtn" class="icon-btn" title="Build context pack">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+        <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+        <line x1="12" y1="22.08" x2="12" y2="12"></line>
       </svg>
     </button>
 
@@ -103,6 +115,7 @@
 
     <div class="search-actions">
       <button id="searchRunBtn" class="primary-btn">Search</button>
+      <button id="searchPackBtn" class="ghost-btn small" title="Build a context pack from this query">＋ Pack</button>
       <span id="searchEngine" class="search-engine"></span>
       <span id="searchStatus" class="search-status"></span>
     </div>
@@ -150,6 +163,22 @@
         <p class="edit-card-desc">
           This text is inserted into the chat. Tagged files define the payload.
         </p>
+        <div class="prompt-library">
+          <select id="editPromptSelect" class="prompt-select" aria-label="Saved edit prompts">
+            <option value="">Saved prompts…</option>
+          </select>
+          <button id="editPromptUpdateBtn" class="ghost-btn small" type="button">Update</button>
+          <button id="editPromptSaveAsBtn" class="ghost-btn small" type="button">Save as…</button>
+          <button id="editPromptRenameBtn" class="ghost-btn small" type="button">Rename</button>
+          <button id="editPromptDeleteBtn" class="ghost-btn small" type="button">Delete</button>
+        </div>
+        <div id="editPromptNameRow" class="prompt-name-row hidden">
+          <input id="editPromptName" class="prompt-name-input" type="text"
+                 placeholder="Prompt name" spellcheck="false" autocomplete="off" />
+          <button id="editPromptNameSaveBtn" class="primary-btn small" type="button">Save</button>
+          <button id="editPromptNameCancelBtn" class="ghost-btn small" type="button">Cancel</button>
+        </div>
+        <div id="editPromptHint" class="prompt-hint hidden"></div>
         <textarea id="editPromptText" class="edit-textarea"
                   spellcheck="false" placeholder="Prompt to send…"></textarea>
         <div class="edit-tagged">
@@ -191,6 +220,110 @@
       </div>
 
       <button id="closeEditOverlayBtn" class="icon-btn edit-close" title="Close">✕</button>
+    </div>
+  </div>
+
+  <!-- Context pack composer (floating two-card modal) -->
+  <div id="packOverlay" class="hidden">
+    <div id="packWorkspace" class="edit-workspace">
+      <!-- Left card: composer -->
+      <div class="edit-card">
+        <div class="edit-card-header">
+          <h2>Context pack</h2>
+          <div class="pack-header-actions">
+            <button id="packClearBtn" class="ghost-btn small">Clear</button>
+            <button id="packBuildBtn" class="primary-btn small">Search</button>
+          </div>
+        </div>
+        <p class="edit-card-desc">
+          Search, then include the declarations worth sending. Each search replaces the pack.
+        </p>
+        <input
+          id="packQuery"
+          class="pack-query"
+          type="text"
+          placeholder="Search code (e.g. function name)…"
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <div id="semanticBanner" class="semantic-banner hidden" role="status">
+          <div class="semantic-banner-body">
+            <span class="semantic-banner-icon" aria-hidden="true">✦</span>
+            <div class="semantic-banner-text">
+              <strong id="semanticBannerTitle">Semantic search (beta)</strong>
+              <span id="semanticBannerMsg">Find code by meaning, not just keywords.</span>
+            </div>
+          </div>
+          <div id="semanticProgress" class="semantic-progress hidden">
+            <div id="semanticProgressFill" class="semantic-progress-fill"></div>
+          </div>
+          <div class="semantic-banner-actions">
+            <button id="semanticEnableBtn" class="primary-btn small" type="button">Enable</button>
+            <button id="semanticLaterBtn" class="ghost-btn small" type="button">Maybe later</button>
+            <button id="semanticCancelBtn" class="ghost-btn small hidden" type="button">Cancel</button>
+          </div>
+        </div>
+        <div class="pack-expand">
+          <label class="opt"><input type="checkbox" id="packExpandRefs" checked /> References</label>
+          <label class="opt"><input type="checkbox" id="packExpandImports" checked /> Imports</label>
+          <label class="opt" title="Also search by meaning using a local embedding index"><input type="checkbox" id="packSemantic" /> Semantic</label>
+          <label class="opt" title="Clean up and add guardrails to your instruction before sending"><input type="checkbox" id="packRefine" checked /> Refine</label>
+        </div>
+        <div class="pack-budget">
+          <span class="pack-budget-label">Budget</span>
+          <div class="pack-presets">
+            <button type="button" class="pack-preset" data-bytes="16384">16K</button>
+            <button type="button" class="pack-preset" data-bytes="32768">32K</button>
+            <button type="button" class="pack-preset" data-bytes="65536">64K</button>
+          </div>
+          <input id="packBudgetSlider" class="pack-slider" type="range"
+                 min="4" max="512" step="4" value="32" />
+          <span id="packBudgetValue" class="pack-budget-value">32 KB</span>
+        </div>
+        <div class="pack-meter"><div id="packMeterFill" class="pack-meter-fill"></div></div>
+        <div id="packSummary" class="pack-summary"></div>
+        <ul id="packCandidates" class="pack-candidates"></ul>
+      </div>
+
+      <!-- Right card: preview -->
+      <div class="edit-card">
+        <div class="edit-card-header">
+          <h2>Preview</h2>
+          <span id="packPreviewMeta" class="search-engine"></span>
+        </div>
+        <div class="prompt-library">
+          <select id="packPromptSelect" class="prompt-select" aria-label="Saved context-pack prompts">
+            <option value="">Saved prompts…</option>
+          </select>
+          <button id="packPromptUpdateBtn" class="ghost-btn small" type="button">Update</button>
+          <button id="packPromptSaveAsBtn" class="ghost-btn small" type="button">Save as…</button>
+          <button id="packPromptRenameBtn" class="ghost-btn small" type="button">Rename</button>
+          <button id="packPromptDeleteBtn" class="ghost-btn small" type="button">Delete</button>
+        </div>
+        <div id="packPromptNameRow" class="prompt-name-row hidden">
+          <input id="packPromptName" class="prompt-name-input" type="text"
+                 placeholder="Prompt name" spellcheck="false" autocomplete="off" />
+          <button id="packPromptNameSaveBtn" class="primary-btn small" type="button">Save</button>
+          <button id="packPromptNameCancelBtn" class="ghost-btn small" type="button">Cancel</button>
+        </div>
+        <div id="packPromptHint" class="prompt-hint hidden"></div>
+        <textarea
+          id="packPrompt"
+          class="edit-textarea pack-prompt"
+          spellcheck="false"
+          placeholder="Instruction / question (optional)…"
+        ></textarea>
+        <pre id="packPreview" class="pack-preview" aria-label="Context pack preview"></pre>
+        <div id="packStatus" class="edit-result-status"></div>
+        <div class="edit-card-actions">
+          <button id="packCopyBtn" class="ghost-btn">Copy</button>
+          <button id="packEditBtn" class="ghost-btn" title="Send whole tagged files to Edit">Send to Edit →</button>
+          <button id="packSnippetsBtn" class="ghost-btn" title="Send only the packed declarations to Edit">Send snippets →</button>
+          <button id="packInsertBtn" class="primary-btn">Insert into chat →</button>
+        </div>
+      </div>
+
+      <button id="closePackOverlayBtn" class="icon-btn edit-close" title="Close">✕</button>
     </div>
   </div>
 

@@ -22,7 +22,12 @@
     "test:ipc": "vitest run tests/ipc",
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
-    "test:coverage": "vitest run --coverage tests/unit tests/ipc"
+    "test:coverage": "vitest run --coverage tests/unit tests/ipc",
+    "bench": "node bench/run.js",
+    "bench:tune": "node bench/tune.js",
+    "bench:rerank": "node bench/rerank-ab.js",
+    "bench:models": "node bench/models.js",
+    "fetch:model": "node scripts/fetch-model.js"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -52,7 +57,12 @@
     "@lezer/highlight": "^1.2.4",
     "@replit/codemirror-indentation-markers": "^6.5.3",
     "chokidar": "^3.6.0",
-    "prettier": "^3.9.9"
+    "prettier": "^3.9.9",
+    "tokenizers": "^0.23.2"
+  },
+  "optionalDependencies": {
+    "onnxruntime-node": "^1.30.0",
+    "tokenizers": "^0.23.2"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
@@ -70,6 +80,11 @@
     "directories": {
       "output": "dist"
     },
+    "asarUnpack": [
+      "**/node_modules/onnxruntime-node/**",
+      "**/node_modules/onnxruntime-common/**",
+      "**/node_modules/tokenizers/**"
+    ],
     "files": [
       "main.js",
       "preload.js",
@@ -78,6 +93,15 @@
       "main/**/*",
       "ui/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/models",
+        "to": "models",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "linux": {
       "target": [

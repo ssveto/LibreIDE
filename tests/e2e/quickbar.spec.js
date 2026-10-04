@@ -77,7 +77,7 @@ test.describe('quick bar', () => {
     // Narrow (half-screen tiling): dropdowns replace both rows.
     await ctx.resize(520, 800);
     await expect(ctx.window.locator('#serviceSelect')).toBeVisible();
-    await expect(ctx.window.locator('#serviceSelect option')).toHaveCount(6);
+    await expect(ctx.window.locator('#serviceSelect option')).toHaveCount(9);
     await expect(ctx.window.locator('#btnChatgpt')).toBeHidden();
     await expect(ctx.window.locator('#recentSelect')).toBeVisible();
     await expect(ctx.window.locator('#recentSelect option')).toHaveCount(3);

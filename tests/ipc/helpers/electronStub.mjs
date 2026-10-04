@@ -54,6 +54,7 @@ function makeWebContents(url = 'file:///ui/index.html') {
   };
   wc.send = (ch, ...args) => state.sentChannels.push({ ch, args });
   wc.executeJavaScript = async () => undefined;
+  wc.setWindowOpenHandler = (handler) => { wc._windowOpenHandler = handler; };
   wc.loadFile = () => Promise.resolve();
   wc.loadURL = () => Promise.resolve();
   return wc;
@@ -123,5 +124,13 @@ export function createElectron() {
     setBounds() {}
   }
 
-  return { app, ipcMain, dialog, safeStorage, BrowserWindow, WebContentsView, default: {} };
+  // Minimal sessions surface for the User-Agent / Client-Hints wiring in
+  // createChatView. `onBeforeSendHeaders` is a no-op here.
+  const makeSession = () => ({ webRequest: { onBeforeSendHeaders: () => {} } });
+  const session = {
+    fromPartition: () => makeSession(),
+    defaultSession: makeSession(),
+  };
+
+  return { app, ipcMain, dialog, safeStorage, BrowserWindow, WebContentsView, session, default: {} };
 }

@@ -80,6 +80,49 @@ test.describe('edit workspace modal', () => {
     expect(fs.readdirSync(ctx.workspace).some((f) => f.includes('.Aide-'))).toBe(true);
   });
 
+  test('loads a saved prompt from the dropdown', async () => {
+    ctx = await launchApp();
+    await ctx.window.click('#editPanelBtn');
+
+    // Saving a prompt through the API populates the library, then the dropdown
+    // must load its text into the textarea.
+    await ctx.window.evaluate(() =>
+      window.api.savePrompt({ scope: 'edit', name: 'Rename prompt', text: 'RENAME_EVERYWHERE_5' })
+    );
+    await ctx.window.click('#closeEditOverlayBtn');
+    await ctx.window.click('#editPanelBtn');
+
+    const select = ctx.window.locator('#editPromptSelect');
+    await select.selectOption({ label: 'Rename prompt' });
+    await expect(ctx.window.locator('#editPromptText')).toHaveValue('RENAME_EVERYWHERE_5');
+  });
+
+  test('replaces every occurrence with REPLACE ALL', async () => {
+    ctx = await launchApp();
+    await ctx.setOpenDialog([ctx.workspace]);
+    await ctx.window.evaluate(() => window.api.addWorkspace());
+    await ctx.waitForIndex(3);
+
+    fs.writeFileSync(path.join(ctx.workspace, 'many.js'), 'Aide one\nAide two\nAide three\n');
+
+    await ctx.window.click('#editPanelBtn');
+    const output = [
+      'FILE: many.js',
+      '<<<<<<< SEARCH',
+      'Aide',
+      '=======',
+      'WebChat Libre',
+      '>>>>>>> REPLACE ALL',
+    ].join('\n');
+    await ctx.window.fill('#editOutputText', output);
+    await ctx.window.click('#editPreviewBtn');
+    await ctx.window.click('#editApplyBtn');
+
+    await expect.poll(() =>
+      fs.readFileSync(path.join(ctx.workspace, 'many.js'), 'utf8')
+    ).toBe('WebChat Libre one\nWebChat Libre two\nWebChat Libre three\n');
+  });
+
   test('shows invalid blocks in the preview and keeps Apply disabled', async () => {
     ctx = await launchApp();
     await ctx.window.click('#editPanelBtn');

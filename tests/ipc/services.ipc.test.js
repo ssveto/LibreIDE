@@ -50,6 +50,9 @@ describe('IPC: get-active-service (URL mapping)', () => {
     expect(await app.invokeAs('https://www.kimi.com/', 'get-active-service')).toBe('kimi');
     expect(await app.invokeAs('https://chatgpt.com/', 'get-active-service')).toBe('chatgpt');
     expect(await app.invokeAs('https://claude.ai/chat/1', 'get-active-service')).toBe('claude');
+    expect(await app.invokeAs('https://chat.qwen.ai/', 'get-active-service')).toBe('qwen');
+    expect(await app.invokeAs('https://chat.mistral.ai/', 'get-active-service')).toBe('mistral');
+    expect(await app.invokeAs('https://chat.minimax.io/', 'get-active-service')).toBe('minimax');
   });
 
   // The renderer itself is file:// so its hostname is empty; the handler then

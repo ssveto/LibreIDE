@@ -6,8 +6,11 @@ const glm      = require('./glm');
 const kimi     = require('./kimi');
 const claude   = require('./claude');
 const chatgpt  = require('./chatgpt');
+const qwen     = require('./qwen');
+const mistral  = require('./mistral');
+const minimax  = require('./minimax');
 
-const ADAPTERS = [deepseek, gemini, glm, kimi, claude, chatgpt];
+const ADAPTERS = [deepseek, gemini, glm, kimi, claude, chatgpt, qwen, mistral, minimax];
 const BY_ID = new Map(ADAPTERS.map((a) => [a.id, a]));
 
 /**

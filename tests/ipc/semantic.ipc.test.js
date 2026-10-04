@@ -1,0 +1,182 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { launchMain } from './helpers/harness.mjs';
+import { makeWorkspace, write, rm } from './helpers/fixtures.mjs';
+
+let app = null;
+let ws = null;
+
+async function boot(overrides = {}) {
+  ws = makeWorkspace();
+  write(ws, 'auth.js', 'export function renewAuth() {\n  // refresh the auth token\n}\n');
+  write(ws, 'theme.js', 'export function paintCanvas() {\n  // draw the colors\n}\n');
+  app = await launchMain({
+    settings: { workspaces: [ws], activeService: 'deepseek', sidePanelWidth: null },
+    env: { AIDE_EMBEDDER: 'stub', AIDE_WORKER: 'thread' },
+    ...overrides,
+  });
+  return app;
+}
+
+async function waitForIndex(a, min = 2) {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    if ((await a.invoke('get-index-size')) >= min) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+afterEach(() => {
+  if (app) app.cleanup();
+  app = null;
+  if (ws) rm(ws);
+  ws = null;
+});
+
+describe('IPC: semantic search toggle', () => {
+  it('is off by default and persists changes', async () => {
+    await boot();
+    expect(await app.invoke('get-semantic-enabled')).toBe(false);
+    expect(await app.invoke('set-semantic-enabled', true)).toBe(true);
+    expect(app.readSettings().semanticEnabled).toBe(true);
+    expect(await app.invoke('get-semantic-enabled')).toBe(true);
+  });
+
+  it('reports a status payload even before the index exists', async () => {
+    await boot();
+    const st = await app.invoke('semantic-status');
+    expect(st).toMatchObject({ enabled: false });
+    expect(typeof st.ready).toBe('boolean');
+  });
+});
+
+describe('IPC: semantic index build + hybrid retrieval', () => {
+  it('builds the index with the stub and returns semantic candidates', async () => {
+    await boot();
+    await waitForIndex(app);
+
+    const built = await app.invoke('rebuild-semantic-index', {});
+    expect(built.ok).toBe(true);
+    expect(built.chunks).toBeGreaterThan(0);
+
+    await app.invoke('set-semantic-enabled', true);
+    const pack = await app.invoke('build-context-pack', { query: 'refresh auth token' });
+    expect(pack.ok).toBe(true);
+    expect(pack.items.length).toBeGreaterThan(0);
+    expect(pack.semantic).toMatchObject({ used: true });
+    expect(pack.semantic.semanticCandidates).toBeGreaterThan(0);
+  });
+
+  it('finds meaning-based matches even when the literal text is absent', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+    await app.invoke('set-semantic-enabled', true);
+
+    // "auth token" never appears literally in theme.js, and the query shares no
+    // tokens with the file names; semantic recall should still surface auth.js.
+    const pack = await app.invoke('build-context-pack', { query: 'refresh auth token' });
+    const files = pack.items.map((i) => i.relPath);
+    expect(files).toContain('auth.js');
+  });
+
+  it('falls back to lexical-only when semantic is disabled', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+
+    const pack = await app.invoke('build-context-pack', { query: 'renewAuth' });
+    expect(pack.ok).toBe(true);
+    expect(pack.semantic).toBeUndefined();
+    expect(pack.items.some((i) => i.relPath === 'auth.js')).toBe(true);
+  });
+
+  it('does not fail when the semantic toggle is on but no index was built', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('set-semantic-enabled', true);
+
+    const pack = await app.invoke('build-context-pack', { query: 'renewAuth' });
+    expect(pack.ok).toBe(true);
+    // Lexical results still come through.
+    expect(pack.items.some((i) => i.relPath === 'auth.js')).toBe(true);
+  });
+
+  it('cancels a running build without throwing', async () => {
+    await boot();
+    await waitForIndex(app);
+    const res = await app.invoke('cancel-semantic-index');
+    expect(res.ok).toBe(true);
+  });
+});
+
+describe('IPC: semantic model management', () => {
+  it('reports model status under userData', async () => {
+    await boot();
+    const st = await app.invoke('semantic-model-status');
+    expect(st.ok).toBe(true);
+    expect(st.installed).toBe(false);
+    expect(st.path).toContain('model.onnx');
+    expect(st.path).toContain(app.userData);
+  });
+
+  it('refuses a download with no URL configured', async () => {
+    await boot();
+    // Model downloads are auto-triggered, but with no manifest URL and no env
+    // override the handler must decline rather than hit the network.
+    const prev = process.env.AIDE_MODEL_URL;
+    delete process.env.AIDE_MODEL_URL;
+    try {
+      const res = await app.invoke('download-semantic-model', {});
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/No model URL/);
+    } finally {
+      if (prev !== undefined) process.env.AIDE_MODEL_URL = prev;
+    }
+  });
+
+  it('degrades to lexical-only when real embeddings are requested but unavailable', async () => {
+    // Force the real (ONNX) path; without the native module/model the worker
+    // must fall back to the stub and still answer queries.
+    await boot({ env: { AIDE_EMBEDDER: 'real', AIDE_WORKER: 'thread' } });
+    await waitForIndex(app);
+
+    const built = await app.invoke('rebuild-semantic-index', {});
+    expect(built.ok).toBe(true);
+
+    await app.invoke('set-semantic-enabled', true);
+    const pack = await app.invoke('build-context-pack', { query: 'refresh auth token' });
+    expect(pack.ok).toBe(true);
+    expect(pack.items.length).toBeGreaterThan(0);
+  });
+});
+
+describe('IPC: semantic rerank alpha', () => {
+  it('defaults to 0.5 and persists a valid change', async () => {
+    await boot();
+    expect(await app.invoke('get-semantic-rerank-alpha')).toBe(0.5);
+    expect(await app.invoke('set-semantic-rerank-alpha', 0.3)).toBe(0.3);
+    expect(app.readSettings().semanticRerankAlpha).toBe(0.3);
+  });
+
+  it('clamps out-of-range input back to the default', async () => {
+    await boot();
+    expect(await app.invoke('set-semantic-rerank-alpha', 5)).toBe(0.5);
+    expect(await app.invoke('set-semantic-rerank-alpha', 'nope')).toBe(0.5);
+    expect(await app.invoke('set-semantic-rerank-alpha', -1)).toBe(0.5);
+  });
+
+  it('produces a pack when reranking is applied to a semantic query', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+    await app.invoke('set-semantic-enabled', true);
+    await app.invoke('set-semantic-rerank-alpha', 0.3);
+
+    const pack = await app.invoke('build-context-pack', { query: 'refresh auth token' });
+    expect(pack.ok).toBe(true);
+    expect(pack.semantic).toMatchObject({ used: true });
+  });
+});

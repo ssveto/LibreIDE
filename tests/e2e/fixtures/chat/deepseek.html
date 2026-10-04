@@ -8,6 +8,11 @@
 <body>
   <div id="composer" contenteditable="true" role="textbox" aria-label="Message"> </div>
   <input id="file" type="file" multiple />
+  <div id="login">
+    <input id="login-email" type="email" autocomplete="username" />
+    <input id="login-pass" type="password" autocomplete="current-password" />
+    <button id="login-btn" type="button">Sign in</button>
+  </div>
   <script>
     // Mirrors the real site closely enough for the CDP attach path: files set
     // on the input via DOM.setFileInputFiles fire `change`, and the page
@@ -21,6 +26,15 @@
       chip.textContent = window.__attached.join(',');
       chip.setAttribute('data-testid', 'attachment-chip');
       document.body.appendChild(chip);
+    });
+  </script>
+  <script>
+    // Emulates a login page: submitting makes the password field disappear,
+    // which is how the isolated-world credential watcher infers "logged in".
+    document.getElementById('login-btn').addEventListener('click', function () {
+      var login = document.getElementById('login');
+      if (login) login.remove();
+      document.body.setAttribute('data-logged-in', '1');
     });
   </script>
 </body>

@@ -37,6 +37,9 @@ async function launchApp(opts = {}) {
       ...process.env,
       AIDE_TEST: '1',
       AIDE_USER_DATA_DIR: userData,
+      // Hermetic embeddings: deterministic stub, thread transport.
+      AIDE_EMBEDDER: opts.embedder || 'stub',
+      AIDE_WORKER: opts.worker || 'thread',
     },
   });
 
@@ -62,7 +65,6 @@ async function launchApp(opts = {}) {
     ownsWorkspace: !opts.workspace,
 
     state: () => app.evaluate(() => global.__aideTestHooks.state()),
-    nonces: () => app.evaluate(() => global.__aideTestHooks.nonces()),
     recordNavigation: (service, url) =>
       app.evaluate(
         (_e, [s, u]) => global.__aideTestHooks.recordNavigation(s, u),
@@ -70,8 +72,6 @@ async function launchApp(opts = {}) {
       ),
     evalChat: (service, expr) =>
       app.evaluate((_e, [s, x]) => global.__aideTestHooks.evalChat(s, x), [service, expr]),
-    postToChat: (service, payload) =>
-      app.evaluate((_e, [s, p]) => global.__aideTestHooks.postToChat(s, p), [service, payload]),
     attach: (service, filePath) =>
       app.evaluate((_e, [s, f]) => global.__aideTestHooks.attach(s, f), [service, filePath]),
     resize: (width, height) =>
@@ -103,7 +103,9 @@ async function launchApp(opts = {}) {
 
     async close() {
       try { await app.close(); } catch {}
-      try { fs.rmSync(userData, { recursive: true, force: true }); } catch {}
+      if (!opts.userData) {
+        try { fs.rmSync(userData, { recursive: true, force: true }); } catch {}
+      }
       if (!opts.workspace) {
         try { fs.rmSync(workspace, { recursive: true, force: true }); } catch {}
       }

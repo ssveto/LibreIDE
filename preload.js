@@ -12,6 +12,12 @@ contextBridge.exposeInMainWorld('api', {
   getIndexSize: () => ipcRenderer.invoke('get-index-size'),
   listIndexedFiles: () => ipcRenderer.invoke('list-indexed-files'),
   searchContents: (opts) => ipcRenderer.invoke('search-contents', opts),
+  buildContextPack: (opts) => ipcRenderer.invoke('build-context-pack', opts),
+  formatContextPack: (payload) => ipcRenderer.invoke('format-context-pack', payload),
+  checkPackStale: (payload) => ipcRenderer.invoke('context-pack-stale', payload),
+  packToEdit: (payload) => ipcRenderer.invoke('pack-to-edit', payload),
+  getPackBudget: () => ipcRenderer.invoke('get-pack-budget'),
+  setPackBudget: (bytes) => ipcRenderer.invoke('set-pack-budget', bytes),
 
   // Legacy workspace aliases (kept for compatibility)
   getWorkspaces: () => ipcRenderer.invoke('get-workspaces'),
@@ -79,6 +85,34 @@ autofillActive: () => ipcRenderer.invoke('autofill-active'),
   getEditPrompt: () => ipcRenderer.invoke('get-edit-prompt'),
   setEditPrompt: (text) => ipcRenderer.invoke('set-edit-prompt', text),
   resetEditPrompt: () => ipcRenderer.invoke('reset-edit-prompt'),
+
+  // Prompt library (Edit + Context Pack dropdowns)
+  listPrompts: (scope) => ipcRenderer.invoke('list-prompts', scope),
+  savePrompt: (payload) => ipcRenderer.invoke('save-prompt', payload),
+  deletePrompt: (id) => ipcRenderer.invoke('delete-prompt', id),
+  getPackPrompt: () => ipcRenderer.invoke('get-pack-prompt'),
+  setPackPrompt: (text) => ipcRenderer.invoke('set-pack-prompt', text),
+
+  // Deterministic prompt refinement
+  refineInstruction: (payload) => ipcRenderer.invoke('refine-instruction', payload || {}),
+  getRefinePrompts: () => ipcRenderer.invoke('get-refine-prompts'),
+  setRefinePrompts: (on) => ipcRenderer.invoke('set-refine-prompts', on),
+
+  // Semantic search
+  getSemanticEnabled: () => ipcRenderer.invoke('get-semantic-enabled'),
+  setSemanticEnabled: (on) => ipcRenderer.invoke('set-semantic-enabled', on),
+  getSemanticStatus: () => ipcRenderer.invoke('semantic-status'),
+  getSemanticRerankAlpha: () => ipcRenderer.invoke('get-semantic-rerank-alpha'),
+  setSemanticRerankAlpha: (v) => ipcRenderer.invoke('set-semantic-rerank-alpha', v),
+  rebuildSemanticIndex: (opts) => ipcRenderer.invoke('rebuild-semantic-index', opts || {}),
+  cancelSemanticIndex: () => ipcRenderer.invoke('cancel-semantic-index'),
+  semanticModelStatus: () => ipcRenderer.invoke('semantic-model-status'),
+  downloadSemanticModel: (opts) => ipcRenderer.invoke('download-semantic-model', opts || {}),
+  onSemanticStatus: (cb) => {
+    const h = (_e, status) => cb(status);
+    ipcRenderer.on('semantic-status', h);
+    return () => ipcRenderer.removeListener('semantic-status', h);
+  },
   insertIntoChat: (text) => ipcRenderer.invoke('insert-into-chat', text),
   previewEdits: (raw) => ipcRenderer.invoke('preview-edits', raw),
   applyEditsFromText: (raw) => ipcRenderer.invoke('apply-edits-from-text', raw),

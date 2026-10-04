@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import {
   buildDisplayCommand,
+  buildExcludeGlobs,
   searchWorkspace,
   MAX_RESULTS,
 } from '../../main/search.js';
@@ -99,6 +100,51 @@ describe('searchWorkspace', () => {
     const res = await searchWorkspace({ opts: OPTS({ query: 'hit line' }), roots: [root], files: indexOf(root) });
     expect(res.results.length).toBeLessThanOrEqual(MAX_RESULTS);
     expect(res.truncated).toBe(true);
+  });
+
+  it('only searches files left checked in Sources & files', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-search-sel-'));
+    try {
+      const srcDir = path.join(dir, 'src');
+      const testsDir = path.join(dir, 'tests');
+      fs.mkdirSync(srcDir);
+      fs.mkdirSync(testsDir);
+      const kept = path.join(srcDir, 'impl.js');
+      const skipped = path.join(testsDir, 'impl.test.js');
+      fs.writeFileSync(kept, 'const needle = 1;\n');
+      fs.writeFileSync(skipped, 'const needle = 2;\n');
+
+      const files = [
+        { path: kept, relPath: 'src/impl.js', root: dir, size: 16, isText: true },
+      ];
+
+      const res = await searchWorkspace({
+        opts: OPTS({ query: 'needle' }),
+        roots: [dir],
+        files,
+        disabledPaths: [testsDir],
+      });
+
+      expect(res.results.map((r) => r.path)).toEqual([kept]);
+      expect(res.command).toContain('--glob');
+      expect(res.command).toContain('tests');
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+  });
+});
+
+describe('buildExcludeGlobs', () => {
+  it('turns disabled paths into root-relative exclude globs', () => {
+    const globs = buildExcludeGlobs(
+      ['/ws/tests', '/ws/src/legacy.js', '/elsewhere/x.js'],
+      ['/ws']
+    );
+    expect(globs).toEqual(['!**/tests', '!**/src/legacy.js']);
+  });
+
+  it('returns nothing without roots', () => {
+    expect(buildExcludeGlobs(['/ws/tests'], [])).toEqual([]);
   });
 });
 

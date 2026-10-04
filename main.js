@@ -1,5 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electron');
-const crypto = require('crypto');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session } = require('electron');
 //app.disableHardwareAcceleration();
 const path = require('path');
 const fs = require('fs');
@@ -15,13 +14,24 @@ const {
   isInsideWorkspace,
   relativeToAnyWorkspace,
   buildEditPrompt,
+  buildEditPromptFromPack,
   DEFAULT_EDIT_PROMPT,
 } = require('./main/codeEditor');
+const { refineInstruction } = require('./main/refinePrompt');
+const { SemanticIndexer } = require('./main/embed/indexer');
 
 const { safeStorage } = require('electron');
 
 const { attachFileToService } = require('./main/attach/attach-driver');
 const { searchWorkspace } = require('./main/search');
+const {
+  buildContextPack,
+  formatPack,
+  estimateTokens,
+  findStaleItems,
+  normalizeBudget: normalizePackBudget,
+} = require('./main/contextPack');
+const { expandSourceRename } = require('./main/sourceRename');
 const {
   clampSidePanelWidth,
   sidePanelWidthFor,
@@ -31,6 +41,11 @@ const {
   TERMINAL_FAB_MARGIN,
 } = require('./main/layout');
 const { getActiveService } = require('./main/serviceUrl');
+const {
+  buildUserAgent,
+  applyClientHintsToSession,
+  buildUserAgentDataScript,
+} = require('./main/userAgent');
 const {
   matchConversation,
   upsertRecent,
@@ -58,9 +73,19 @@ const GLM_URL = 'https://chat.z.ai';
 const KIMI_URL = 'https://www.kimi.com';
 const CLAUDE_URL = 'https://claude.ai';
 const CHATGPT_URL = 'https://chatgpt.com';
+const QWEN_URL = 'https://chat.qwen.ai';
+const MISTRAL_URL = 'https://chat.mistral.ai';
+const MINIMAX_URL = 'https://chat.minimax.io';
 
 // Remove the automation flag that marks this as a controlled browser
 //app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+
+// Present a plain Chrome identity to every chat service instead of Electron's
+// default UA, which advertises `Electron/<version>` and trips embedded-browser
+// / bot heuristics. Client Hints are made to match per session in createChatView.
+if (!process.env.AIDE_UA_DISABLED) {
+  app.userAgentFallback = buildUserAgent();
+}
 
 if (!TEST_MODE) {
   try {
@@ -72,7 +97,6 @@ let mainWindow = null;
 let chatView = null;
 let chatVisible = true;
 const chatViews = new Map();   // service -> WebContentsView
-const chatViewNonces = new Map(); // service -> credential-capture nonce
 let sidePanelVisible = false;
 // Native overlay view layered above the chat views; it never resizes them.
 let terminalView = null;
@@ -85,6 +109,9 @@ const CHAT_URLS = {
   kimi: KIMI_URL,
   claude: CLAUDE_URL,
   chatgpt: CHATGPT_URL,
+  qwen: QWEN_URL,
+  mistral: MISTRAL_URL,
+  minimax: MINIMAX_URL,
 };
 
 const SERVICE_LABELS = {
@@ -94,6 +121,9 @@ const SERVICE_LABELS = {
   kimi: 'Kimi',
   claude: 'Claude',
   chatgpt: 'ChatGPT',
+  qwen: 'Qwen',
+  mistral: 'Mistral',
+  minimax: 'MiniMax',
 };
 
 const CREDS_PATH = path.join(app.getPath('userData'), 'credentials.bin');
@@ -128,9 +158,48 @@ let settings = {
   activeService: 'deepseek',
   sidePanelWidth: null,
   editPrompt: DEFAULT_EDIT_PROMPT,
+  promptLibrary: [],
+  packPrompt: '',
   recentConversations: {},
   terminalHeight: null,
+  contextPackBudget: 32 * 1024,
+  refinePrompts: true,
+  semanticEnabled: false,
+  semanticRerankAlpha: 0.5,
 };
+
+// Prompts always available in the Edit / Context Pack dropdowns. Built-ins
+// cannot be deleted; users add their own on top of these.
+const BUILTIN_PROMPTS = [
+  {
+    id: 'edit-default',
+    scope: 'edit',
+    name: 'Default SEARCH/REPLACE',
+    text: DEFAULT_EDIT_PROMPT,
+    builtin: true,
+  },
+  {
+    id: 'pack-explain',
+    scope: 'pack',
+    name: 'Explain this code',
+    text: 'Explain how the following code works. Walk through the main flow step by step, then call out anything surprising or risky.',
+    builtin: true,
+  },
+  {
+    id: 'pack-refactor',
+    scope: 'pack',
+    name: 'Plan a refactor',
+    text: 'Propose a concrete refactor plan for the following code. List the steps in order and note any risks or behavior changes.',
+    builtin: true,
+  },
+  {
+    id: 'pack-review',
+    scope: 'pack',
+    name: 'Review for bugs',
+    text: 'Review the following code for bugs, edge cases, and security issues. Be specific about inputs that break it.',
+    builtin: true,
+  },
+];
 
 try {
   const raw = fs.readFileSync(settingsPath, 'utf-8');
@@ -176,8 +245,36 @@ try {
   ) {
     settings.recentConversations = {};
   }
+  settings.contextPackBudget = normalizePackBudget(settings.contextPackBudget);
+  settings.promptLibrary = normalizePromptLibrary(parsed.promptLibrary, settings.editPrompt);
+  if (typeof settings.packPrompt !== 'string') settings.packPrompt = '';
+  if (typeof settings.refinePrompts !== 'boolean') settings.refinePrompts = true;
+  if (typeof settings.semanticEnabled !== 'boolean') settings.semanticEnabled = false;
+  if (typeof settings.semanticRerankAlpha !== 'number' || settings.semanticRerankAlpha < 0 || settings.semanticRerankAlpha > 1) {
+    settings.semanticRerankAlpha = 0.5;
+  }
 } catch {
   // First run
+}
+
+// Sanitize a stored prompt library. On first run (no array) migrate the legacy
+// single `editPrompt` into a user entry so existing text is not lost.
+function normalizePromptLibrary(raw, legacyEditPrompt) {
+  if (!Array.isArray(raw)) {
+    const list = [];
+    if (typeof legacyEditPrompt === 'string' && legacyEditPrompt && legacyEditPrompt !== DEFAULT_EDIT_PROMPT) {
+      list.push({ id: 'edit-custom', scope: 'edit', name: 'Custom', text: legacyEditPrompt });
+    }
+    return list;
+  }
+  return raw
+    .filter((e) => e && typeof e === 'object' && typeof e.text === 'string')
+    .map((e) => ({
+      id: typeof e.id === 'string' && e.id ? e.id : `p-${Math.random().toString(36).slice(2, 10)}`,
+      scope: e.scope === 'pack' ? 'pack' : 'edit',
+      name: typeof e.name === 'string' && e.name ? e.name : 'Untitled',
+      text: e.text,
+    }));
 }
 
 function saveSettings() {
@@ -276,23 +373,41 @@ function refreshConversationTitle(service, url, title) {
 // math can be unit-tested with plain Node (no Electron required).
 
 function createChatView(service) {
-  const nonce = crypto.randomBytes(16).toString('hex');
-  chatViewNonces.set(service, nonce);
-
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'chat-preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       partition: `persist:${service}`,
-      backgroundThrottling: false,
+      userAgent: buildUserAgent(),
       additionalArguments: [
-        `--aide-nonce=${nonce}`,
         `--aide-service=${service}`,
+        // Preloads are sandboxed by default and cannot require local modules,
+        // so ship the main-world identity shim as an argument instead.
+        `--aide-ua-data=${Buffer.from(buildUserAgentDataScript(), 'utf8').toString('base64')}`,
         ...(process.env.ATTACH_DEBUG === '1' ? ['--aide-debug=1'] : []),
       ],
     },
   });
+
+  // Make the Client-Hint headers name the same Chrome build as the UA string.
+  applyClientHintsToSession(session.fromPartition(`persist:${service}`));
+
+  // Keep popups (OAuth / SSO) inside the same partition and identity instead of
+  // letting Electron spawn a default-preferences window that shares no session.
+  view.webContents.setWindowOpenHandler(() => ({
+    action: 'allow',
+    overrideBrowserWindowOptions: {
+      autoHideMenuBar: true,
+      backgroundColor: '#1c1c1e',
+      webPreferences: {
+        partition: `persist:${service}`,
+        userAgent: buildUserAgent(),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    },
+  }));
 
   if (TEST_MODE) {
     // Hermetic fixture page; never hits the network or requires a login.
@@ -307,13 +422,13 @@ function createChatView(service) {
     layoutChatViews();
     setTimeout(layoutChatViews, 120);
     setTimeout(layoutChatViews, 400);
-    if (!TEST_MODE) installCredentialHandlers(service, view.webContents, nonce);
+    installCredentialHandlers(service, view.webContents);
   });
 
   view.webContents.on('did-frame-finish-load', () => layoutChatViews());
 
   view.webContents.on('did-navigate-in-page', () => {
-    if (!TEST_MODE) installCredentialHandlers(service, view.webContents, nonce);
+    installCredentialHandlers(service, view.webContents);
   });
 
   // Track in-page navigations to conversation URLs for the quick bar.
@@ -550,85 +665,76 @@ function saveCreds(creds) {
   fs.writeFileSync(CREDS_PATH, buf, { mode: 0o600 });
 }
 
-function buildAutofillScript(email, password) {
-  return `(() => {
-    // Refresh the stored credential on every injection so SPA navigations
-    // (e.g. logout -> login page) refill with the latest values.
-    window.__aideAutofillCreds = {
-      email: ${JSON.stringify(email)},
-      password: ${JSON.stringify(password)},
-    };
-
-    const EMAIL_SEL =
-      'input[type="email"], input[name="email"], input[name="login"], ' +
-      'input[name="username"], input[autocomplete="username"], ' +
-      'input[autocomplete="email"], input[placeholder*="mail" i]';
-
-    function setNativeValue(el, value) {
-      const proto = Object.getPrototypeOf(el);
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, value);
-      else el.value = value;
-      el.dispatchEvent(new Event('input',  { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-
-    function fillNow() {
-      const creds = window.__aideAutofillCreds || {};
-      if (!creds.email) return false;
-      let did = false;
-      const e = document.querySelector(EMAIL_SEL);
-      const p = document.querySelector('input[type="password"]');
-      if (e && !e.value) { setNativeValue(e, creds.email);    did = true; }
-      if (p && !p.value) { setNativeValue(p, creds.password); did = true; }
-      const rm = document.querySelector(
-        'input[type="checkbox"][name*="remember" i], ' +
-        'input[type="checkbox"][id*="remember" i]'
-      );
-      if (rm && !rm.checked) rm.click();
-      return did;
-    }
-
-    // Bind the focus listener once per page; it reads the live creds global.
-    if (!window.__aideAutofillFocusBound) {
-      window.__aideAutofillFocusBound = true;
-      document.addEventListener('focusin', (ev) => {
-        const t = ev.target;
-        if (!t || !t.matches) return;
-        if (t.matches(EMAIL_SEL) || t.matches('input[type="password"]')) {
-          const creds = window.__aideAutofillCreds || {};
-          if (!creds.email) return;
-          const e = document.querySelector(EMAIL_SEL);
-          const p = document.querySelector('input[type="password"]');
-          if (e && !e.value) setNativeValue(e, creds.email);
-          if (p && !p.value) setNativeValue(p, creds.password);
-        }
-      }, true);
-    }
-
-    // Re-arm the retry loop on every injection (the previous one may have
-    // already given up after its 30s window).
-    if (window.__aideAutofillIv) clearInterval(window.__aideAutofillIv);
-    fillNow();
-    let tries = 0;
-    window.__aideAutofillIv = setInterval(() => {
-      if (fillNow() || ++tries > 120) {
-        clearInterval(window.__aideAutofillIv);
-        window.__aideAutofillIv = null;
-      }
-    }, 250);
-  })();`;
-}
-
-async function tryAutofill(service, wc) {
+// Credentials are never injected as page-visible globals. The chat preload
+// (isolated world) owns the autofill + login-watch logic; main only pushes the
+// decoded credential over IPC when a view loads.
+function pushCredentials(service, wc) {
+  if (!wc || wc.isDestroyed()) return;
   const c = loadCreds()[service];
-  if (!c || !c.email || !c.password) return;
+  if (!c || !c.email) return;
   try {
-    await wc.executeJavaScript(buildAutofillScript(c.email, c.password), true);
+    wc.send('aide-autofill', { email: c.email, password: c.password });
   } catch {}
 }
 
+async function tryAutofill(service, wc) {
+  pushCredentials(service, wc);
+}
+
 const fileIndexer = new FileIndexer();
+
+// Background semantic index (opt-in). Created lazily; it never starts a worker
+// until semantic search is enabled, so disabled installs pay nothing.
+let semanticIndexer = null;
+
+function semanticStorePath() {
+  return path.join(app.getPath('userData'), 'vector-index.bin');
+}
+
+function semanticEmbedderKind() {
+  // Tests use the deterministic stub; never load a native model in tests.
+  if (process.env.AIDE_EMBEDDER === 'stub' || TEST_MODE) return 'stub';
+  return 'real';
+}
+
+async function ensureSemanticIndexer() {
+  if (semanticIndexer) return semanticIndexer;
+  const kind = semanticEmbedderKind();
+  let modelPath = null;
+  if (kind === 'real') {
+    try {
+      const { resolveEffectiveModelPath } = require('./main/embed/model');
+      modelPath = resolveEffectiveModelPath(app.getPath('userData'));
+    } catch { /* model module unavailable */ }
+  }
+  semanticIndexer = new SemanticIndexer({
+    workerKind: process.env.AIDE_WORKER === 'thread' ? 'thread' : 'auto',
+    storePath: semanticStorePath(),
+    embedderKind: kind,
+    modelPath,
+  });
+  semanticIndexer.on('error', (err) => console.error('[main] semantic worker error:', err));
+  await semanticIndexer.init();
+  return semanticIndexer;
+}
+
+function broadcastSemanticStatus(status) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('semantic-status', status);
+}
+
+// Cached lexical reranker for the semantic path. Rebuilt if alpha changes.
+let rerankerCache = null;
+function rerankOptions() {
+  const fallback = require('./main/embed/tuning').loadConfig().rerankAlpha;
+  const alpha = settings.semanticRerankAlpha != null
+    ? settings.semanticRerankAlpha
+    : (typeof fallback === 'number' ? fallback : 0.5);
+  if (rerankerCache && rerankerCache.alpha === alpha) return rerankerCache;
+  const { makeLexicalReranker } = require('./main/embed/reranker');
+  rerankerCache = { alpha, rerank: makeLexicalReranker({ alpha }) };
+  return rerankerCache;
+}
 
 // ---------- Edit-mode state ----------
 let editMode = false;
@@ -692,141 +798,13 @@ function createWindow() {
     } catch {}
     terminalView = null;
     chatViews.clear();
-    chatViewNonces.clear();
     mainWindow = null;
     chatView = null;
   });
 }
 
-function installCredentialHandlers(service, wc, nonce) {
-  if (wc.isDestroyed()) return;
-
-  const saved = loadCreds()[service];
-  const fill = saved && saved.email
-    ? wc.executeJavaScript(buildAutofillScript(saved.email, saved.password), true)
-        .catch(() => {})
-    : Promise.resolve();
-
-  fill.then(() => {
-    if (wc.isDestroyed()) return;
-    wc.executeJavaScript(buildLoginWatcherScript(nonce, service), true)
-      .catch(() => {});
-  });
-}
-
-function buildLoginWatcherScript(nonce, service) {
-  return `(() => {
-    const NONCE   = ${JSON.stringify(nonce)};
-    const SERVICE = ${JSON.stringify(service)};
-
-    // Reset per-navigation capture state. Re-injection must NOT early-return:
-    // an SPA can navigate back to a login form without a full page reload.
-    window.__aideWatcherPending = null;
-    window.__aideWatcherSaved = false;
-    window.__aideWatcherLoggedInSince = 0;
-
-    const EMAIL_SEL =
-      'input[type="email"], input[name="email"], input[name="login"], ' +
-      'input[name="username"], input[autocomplete="username"], ' +
-      'input[autocomplete="email"], input[placeholder*="mail" i]';
-
-    function remember() {
-      const e = document.querySelector(EMAIL_SEL);
-      const p = document.querySelector('input[type="password"]');
-      if (e && p && e.value && p.value) {
-        window.__aideWatcherPending = { email: e.value.trim(), password: p.value };
-      }
-    }
-    window.__aideRemember = remember;
-
-    function looksLoggedIn() {
-      if (SERVICE === 'deepseek') {
-        return location.hostname.includes('deepseek.com')
-            && !location.pathname.startsWith('/sign_in')
-            && !location.pathname.startsWith('/sign-up')
-            && !document.querySelector('input[type="password"]');
-      }
-      if (SERVICE === 'gemini') {
-        return location.hostname.includes('gemini.google.com')
-            && !document.querySelector('input[type="password"]');
-      }
-      if (SERVICE === 'glm') {
-        return location.hostname.includes('z.ai')
-            && !document.querySelector('input[type="password"]');
-      }
-      if (SERVICE === 'kimi') {
-        return (location.hostname.includes('kimi.com')
-             || location.hostname.includes('moonshot.cn'))
-            && !document.querySelector('input[type="password"]');
-      }
-      if (SERVICE === 'chatgpt') {
-        return (location.hostname.includes('chatgpt.com')
-             || location.hostname.includes('chat.openai.com'))
-            && !document.querySelector('input[type="password"]');
-      }
-      if (SERVICE === 'claude') {
-        return location.hostname.includes('claude.ai')
-            && !document.querySelector('input[type="password"]');
-      }
-      return false;
-    }
-
-    function startPolling() {
-      if (window.__aidePoller) return;
-      let tries = 0;
-      window.__aidePoller = setInterval(() => {
-        tries++;
-        const pending = window.__aideWatcherPending;
-        if (pending && !window.__aideWatcherSaved && looksLoggedIn()) {
-          // Wait for ~1.5s of stable "logged in" state before offering to
-          // save, so a transient render can't trigger a false prompt.
-          if (!window.__aideWatcherLoggedInSince) {
-            window.__aideWatcherLoggedInSince = Date.now();
-            return;
-          }
-          if (Date.now() - window.__aideWatcherLoggedInSince < 1500) return;
-
-          window.__aideWatcherSaved = true;
-          window.postMessage({
-            __aide_nonce: NONCE,
-            type: 'credentials',
-            email: pending.email,
-            password: pending.password,
-          }, '*');
-          window.__aideWatcherPending = null;
-          clearInterval(window.__aidePoller);
-          window.__aidePoller = null;
-        } else {
-          if (!looksLoggedIn()) window.__aideWatcherLoggedInSince = 0;
-          if (tries > 120) {
-            clearInterval(window.__aidePoller);
-            window.__aidePoller = null;
-          }
-        }
-      }, 500);
-    }
-    window.__aideStartPolling = startPolling;
-
-    // Bind listeners once per page load; handlers read live window state.
-    if (!window.__aideWatcherBound) {
-      window.__aideWatcherBound = true;
-      document.addEventListener('input',  () => window.__aideRemember(), true);
-      document.addEventListener('change', () => window.__aideRemember(), true);
-      document.addEventListener('submit', () => window.__aideRemember(), true);
-      document.addEventListener('click', (ev) => {
-        const btn = ev.target && ev.target.closest &&
-                    ev.target.closest('button, [role="button"], input[type="submit"]');
-        if (!btn) return;
-        const label = (btn.innerText || btn.value || '').toLowerCase();
-        if (/sign\\s*in|log\\s*in|continue|next|submit/.test(label)) window.__aideRemember();
-      }, true);
-
-      document.addEventListener('input',  () => window.__aideStartPolling(), true);
-      document.addEventListener('change', () => window.__aideStartPolling(), true);
-      document.addEventListener('submit', () => window.__aideStartPolling(), true);
-      document.addEventListener('click',  () => window.__aideStartPolling(), true);
-    }
-  })();`;
+function installCredentialHandlers(service, wc) {
+  pushCredentials(service, wc);
 }
 
 // ---------- File Indexer Initialization ----------
@@ -837,7 +815,16 @@ function initIndexer() {
       disabledPaths: settings.disabledPaths || [],
       pinnedFiles: settings.pinnedFiles || [],
     });
-    fileIndexer.on('index-updated', (count) => broadcastIndexUpdate(count)); 
+    fileIndexer.on('index-updated', (count) => broadcastIndexUpdate(count));
+    fileIndexer.on('file-changed', (evt) => {
+      if (!semanticIndexer || !evt || !evt.path) return;
+      if (evt.type === 'unlink') {
+        semanticIndexer.removeFile(path.resolve(evt.path)).catch(() => {});
+        return;
+      }
+      const rec = fileIndexer.index.find((f) => f.path === evt.path);
+      if (rec) semanticIndexer.scheduleFileChange(rec);
+    });
   fileIndexer
     .buildIndex()
     .then(() => {
@@ -916,10 +903,322 @@ ipcMain.handle('search-contents', async (_e, opts = {}) => {
       },
       roots: enabledSourcePaths(),
       files: fileIndexer.index,
+      disabledPaths: settings.disabledPaths || [],
     });
   } catch (err) {
     return { ok: false, engine: 'rg', command: null, results: [], truncated: false,
       error: err.message };
+  }
+});
+
+ipcMain.handle('build-context-pack', async (_e, opts = {}) => {
+  try {
+    const wantSemantic = Boolean(
+      settings.semanticEnabled && !(opts.expand && opts.expand.semantic === false)
+    );
+
+    let semanticResults = null;
+    if (wantSemantic) {
+      const text = (opts.semanticQuery != null ? String(opts.semanticQuery) : String(opts.query || ''));
+      if (text.trim()) {
+        try {
+          const idx = await ensureSemanticIndexer();
+          const raw = await idx.query(text, 40);
+          // Rerank before fusion so exact identifier/keyword matches rise above
+          // merely-similar neighbours (see main/embed/reranker.js).
+          semanticResults = raw.length ? rerankOptions().rerank(text, raw) : raw;
+        } catch (err) {
+          console.warn('[main] semantic query failed:', err.message);
+          semanticResults = null;
+        }
+      }
+    }
+
+    return await buildContextPack({
+      opts: {
+        query: opts.query || '',
+        caseSensitive: Boolean(opts.caseSensitive),
+        regex: Boolean(opts.regex),
+        wholeWord: Boolean(opts.wholeWord),
+      },
+      roots: enabledSourcePaths(),
+      files: fileIndexer.index,
+      disabledPaths: settings.disabledPaths || [],
+      budgetBytes:
+        opts.budgetBytes != null ? opts.budgetBytes : settings.contextPackBudget,
+      expand: {
+        references: !(opts.expand && opts.expand.references === false),
+        imports: !(opts.expand && opts.expand.imports === false),
+        semantic: wantSemantic && Array.isArray(semanticResults),
+      },
+      semanticResults,
+    });
+  } catch (err) {
+    return { ok: false, engine: 'rg', command: null, results: [], truncated: false,
+      items: [], text: '', bytes: 0, tokens: 0, error: err.message };
+  }
+});
+
+// Report pack items whose backing file changed (or vanished) since the build.
+ipcMain.handle('context-pack-stale', async (_e, payload = {}) => {
+  try {
+    const raw = Array.isArray(payload.items) ? payload.items : [];
+    const items = raw.map((it) => ({
+      id: it && it.id,
+      path: it && it.path,
+      mtimeMs: it && it.mtimeMs,
+    }));
+    const res = await findStaleItems(items);
+    return { ok: true, stale: res.stale, missing: res.missing };
+  } catch (err) {
+    return { ok: false, error: err.message, stale: [], missing: [] };
+  }
+});
+
+// Hand a context pack to Edit mode. `files` mode tags every distinct parent
+// file and writes a full-file edit prompt; `snippets` mode writes a lean prompt
+// from the packed declarations only.
+function sanitizePackItem(it) {
+  return {
+    relPath: it && it.relPath ? String(it.relPath) : '',
+    startLine: Number(it && it.startLine) || 1,
+    endLine: Number(it && it.endLine) || Number(it && it.startLine) || 1,
+    imports: typeof (it && it.imports) === 'string' ? it.imports : '',
+    body: String((it && it.body) || ''),
+  };
+}
+
+ipcMain.handle('pack-to-edit', async (_e, payload = {}) => {
+  try {
+    const mode = payload.mode === 'snippets' ? 'snippets' : 'files';
+    const instruction = typeof payload.instruction === 'string' ? payload.instruction : '';
+    const preamble = typeof payload.preamble === 'string' ? payload.preamble : '';
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (items.length === 0) return { ok: false, error: 'Nothing in pack' };
+
+    if (mode === 'snippets') {
+      const safeItems = items.map(sanitizePackItem);
+      const refined = settings.refinePrompts !== false && instruction.trim()
+        ? refineInstruction(instruction, {
+            targets: safeItems.map((i) => i.relPath),
+            mode: 'snippets',
+          })
+        : null;
+      const prompt = buildEditPromptFromPack(
+        refined ? refined.instruction : instruction,
+        safeItems,
+        { preamble, reminder: refined ? refined.notes : null }
+      );
+      await fs.promises.writeFile(EDIT_PROMPT_PATH, prompt, 'utf8');
+      const fileCount = new Set(items.map((i) => i && i.path).filter(Boolean)).size;
+      return {
+        ok: true,
+        mode,
+        path: EDIT_PROMPT_PATH,
+        relPath: 'edit-prompt.md',
+        bytes: Buffer.byteLength(prompt, 'utf8'),
+        fileCount,
+      };
+    }
+
+    // files mode: distinct parent paths, confined to configured workspaces.
+    const files = [];
+    const seen = new Set();
+    for (const it of items) {
+      const p = it && it.path;
+      if (!p) continue;
+      const abs = path.resolve(p);
+      if (seen.has(abs)) continue;
+      seen.add(abs);
+      if (!isInsideWorkspace(abs, allSourcePaths())) {
+        return { ok: false, error: `File outside workspace: ${abs}` };
+      }
+      files.push(abs);
+    }
+    if (files.length === 0) return { ok: false, error: 'Nothing in pack' };
+
+    editSet.clear();
+    for (const f of files) editSet.add(f);
+    editMode = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('edit-set-changed', Array.from(editSet));
+    }
+
+    const loaded = await loadEditTargets(files);
+    const effective = instruction && instruction.trim()
+      ? instruction
+      : '(Apply the plan from your previous response.)';
+    const refined = settings.refinePrompts !== false && instruction.trim()
+      ? refineInstruction(effective, {
+          targets: files.map(
+            (f) => relativeToAnyWorkspace(f, allSourcePaths()) || path.basename(f)
+          ),
+          mode: 'files',
+        })
+      : null;
+    const prompt = buildEditPrompt(refined ? refined.instruction : effective, loaded, {
+      fromPlan: true,
+      preamble,
+      reminder: refined ? refined.notes : null,
+    });
+    await fs.promises.writeFile(EDIT_PROMPT_PATH, prompt, 'utf8');
+    return {
+      ok: true,
+      mode,
+      path: EDIT_PROMPT_PATH,
+      relPath: 'edit-prompt.md',
+      bytes: Buffer.byteLength(prompt, 'utf8'),
+      fileCount: loaded.length,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+ipcMain.handle('get-pack-budget', () => normalizePackBudget(settings.contextPackBudget));
+
+ipcMain.handle('set-pack-budget', (_e, value) => {
+  settings.contextPackBudget = normalizePackBudget(value);
+  saveSettings();
+  return settings.contextPackBudget;
+});
+
+// ---------- IPC: Semantic search (M3) ----------
+
+ipcMain.handle('get-semantic-enabled', () => settings.semanticEnabled === true);
+
+ipcMain.handle('set-semantic-enabled', (_e, on) => {
+  settings.semanticEnabled = Boolean(on);
+  saveSettings();
+  return settings.semanticEnabled;
+});
+
+ipcMain.handle('get-semantic-rerank-alpha', () => (
+  typeof settings.semanticRerankAlpha === 'number' ? settings.semanticRerankAlpha : 0.5
+));
+
+ipcMain.handle('set-semantic-rerank-alpha', (_e, value) => {
+  const v = Number(value);
+  settings.semanticRerankAlpha = Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.5;
+  rerankerCache = null;
+  saveSettings();
+  return settings.semanticRerankAlpha;
+});
+
+ipcMain.handle('semantic-status', () => {
+  if (semanticIndexer) return { enabled: settings.semanticEnabled === true, ...semanticIndexer.status() };
+  return {
+    enabled: settings.semanticEnabled === true,
+    available: false,
+    ready: false,
+    indexing: false,
+    total: 0,
+    done: 0,
+    chunks: 0,
+  };
+});
+
+// Build (or rebuild) the semantic index for the current file set.
+ipcMain.handle('rebuild-semantic-index', async (_e, { force = false } = {}) => {
+  try {
+    const idx = await ensureSemanticIndexer();
+    idx.removeListener('status', broadcastSemanticStatus);
+    idx.removeListener('progress', broadcastSemanticStatus);
+    idx.on('status', broadcastSemanticStatus);
+    idx.on('progress', broadcastSemanticStatus);
+    const res = await idx.indexFiles(fileIndexer.index, { force: Boolean(force) });
+    return { ok: true, ...res, ...idx.status() };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+ipcMain.handle('cancel-semantic-index', () => {
+  if (semanticIndexer) semanticIndexer.cancel();
+  return { ok: true };
+});
+
+// Model download (M5). The URL + checksum come from the caller/config; nothing
+// is hard-coded to a specific host, and signature verification is enforced when
+// a sha256 is supplied.
+ipcMain.handle('semantic-model-status', () => {
+  try {
+    const { modelPaths, isModelInstalled, DEFAULT_MODEL } = require('./main/embed/model');
+    const paths = modelPaths(app.getPath('userData'));
+    return {
+      ok: true,
+      installed: isModelInstalled(app.getPath('userData')),
+      modelId: DEFAULT_MODEL.id,
+      dir: paths.dir,
+      path: paths.model,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+ipcMain.handle('download-semantic-model', async (_e, opts = {}) => {
+  try {
+    const { downloadModel, modelPaths, resolveModelDownload } = require('./main/embed/model');
+    const manifestPaths = [
+      process.resourcesPath ? path.join(process.resourcesPath, 'models', 'manifest.json') : null,
+      typeof app.getAppPath === 'function'
+        ? path.join(app.getAppPath(), 'resources', 'models', 'manifest.json')
+        : null,
+    ].filter(Boolean);
+    const resolved = resolveModelDownload({ ...opts, manifestPaths });
+    if (!resolved) return { ok: false, error: 'No model URL configured' };
+
+    const paths = modelPaths(app.getPath('userData'), resolved.modelId);
+    const result = await downloadModel({
+      url: resolved.url,
+      dest: paths.model,
+      sha256: resolved.sha256 || null,
+      expectedBytes: opts.expectedBytes || resolved.bytes,
+      onProgress: (received, total) => {
+        broadcastSemanticStatus({
+          enabled: settings.semanticEnabled === true,
+          downloading: true,
+          received,
+          total,
+        });
+      },
+    });
+    // A fresh model invalidates the old vectors.
+    if (semanticIndexer) {
+      try { await semanticIndexer.dispose(); } catch {}
+      semanticIndexer = null;
+    }
+    return { ok: true, ...result };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+// Re-format a user-adjusted subset of already-fetched pack items, so toggling
+// candidates in the composer does not re-run the content search.
+ipcMain.handle('format-context-pack', (_e, payload = {}) => {
+  try {
+    const raw = Array.isArray(payload.items) ? payload.items : [];
+    const safe = raw.map((it) => ({
+      relPath: String((it && it.relPath) || ''),
+      kind: ['definition', 'declaration', 'window'].includes(it && it.kind)
+        ? it.kind
+        : 'window',
+      startLine: Number(it && it.startLine) || 1,
+      endLine: Number(it && it.endLine) || Number(it && it.startLine) || 1,
+      lang: typeof (it && it.lang) === 'string' ? it.lang : 'text',
+      imports: typeof (it && it.imports) === 'string' ? it.imports : '',
+      body: String((it && it.body) || ''),
+    }));
+    const text = formatPack(safe, payload.query || '');
+    const bytes = safe.reduce(
+      (n, it) => n + Buffer.byteLength(it.body, 'utf8') + Buffer.byteLength(it.imports, 'utf8'),
+      0
+    );
+    return { ok: true, text, bytes, tokens: estimateTokens(bytes), count: safe.length };
+  } catch (err) {
+    return { ok: false, error: err.message, text: '', bytes: 0, tokens: 0, count: 0 };
   }
 });
 
@@ -1014,9 +1313,23 @@ ipcMain.handle('write-edit-instructions', async (_e, opts = {}) => {
       instruction && instruction.trim()
         ? instruction
         : '(Apply the plan from your previous response.)';
-    const prompt = buildEditPrompt(effectiveInstruction, loaded, {
-      fromPlan: Boolean(fromPlan),
-    });
+    const refined = settings.refinePrompts !== false && instruction && instruction.trim()
+      ? refineInstruction(effectiveInstruction, {
+          targets: targets.map(
+            (t) => relativeToAnyWorkspace(t, allSourcePaths()) || path.basename(t)
+          ),
+          mode: 'files',
+        })
+      : null;
+    const prompt = buildEditPrompt(
+      refined ? refined.instruction : effectiveInstruction,
+      loaded,
+      {
+        fromPlan: Boolean(fromPlan),
+        preamble: typeof opts.preamble === 'string' ? opts.preamble : '',
+        reminder: refined ? refined.notes : null,
+      }
+    );
     await fs.promises.writeFile(EDIT_PROMPT_PATH, prompt, 'utf8');
     return {
       ok: true,
@@ -1077,7 +1390,7 @@ ipcMain.handle('read-edits-from-chat', async () => {
         raw,
       };
     }
-    const result = validateEdits(edits, allSourcePaths());
+    const result = validateEdits(expandWorkspaceEdits(edits).edits, allSourcePaths());
     return {
       ok: result.ok,
       error: result.error,
@@ -1131,6 +1444,132 @@ ipcMain.handle('reset-edit-prompt', () => {
   return settings.editPrompt;
 });
 
+// ---------- IPC: Prompt library (Edit + Context Pack dropdowns) ----------
+
+// Built-ins first (in a stable order), then user prompts, filtered by scope.
+ipcMain.handle('list-prompts', (_e, scope) => {
+  const want = scope === 'pack' ? 'pack' : (scope === 'edit' ? 'edit' : null);
+  const builtins = BUILTIN_PROMPTS
+    .filter((p) => !want || p.scope === want)
+    .map((p) => ({ ...p }));
+  const users = (settings.promptLibrary || [])
+    .filter((p) => !want || p.scope === want)
+    .map((p) => ({ ...p }));
+  return { ok: true, prompts: [...builtins, ...users] };
+});
+
+ipcMain.handle('save-prompt', (_e, payload = {}) => {
+  const scope = payload.scope === 'pack' ? 'pack' : 'edit';
+  const name = typeof payload.name === 'string' && payload.name.trim()
+    ? payload.name.trim()
+    : 'Untitled';
+  const text = typeof payload.text === 'string' ? payload.text : '';
+  if (!Array.isArray(settings.promptLibrary)) settings.promptLibrary = [];
+
+  // Built-ins live in code and are immutable; users copy them instead.
+  if (payload.id && BUILTIN_PROMPTS.some((p) => p.id === payload.id)) {
+    return { ok: false, error: 'Built-in prompts cannot be modified' };
+  }
+
+  if (payload.id) {
+    const existing = settings.promptLibrary.find((p) => p.id === payload.id);
+    if (!existing) return { ok: false, error: 'Prompt not found' };
+    if (existing.scope !== scope) return { ok: false, error: 'Prompt scope mismatch' };
+    existing.name = name;
+    existing.text = text;
+    saveSettings();
+    return { ok: true, prompt: { ...existing } };
+  }
+
+  const prompt = {
+    id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    scope,
+    name,
+    text,
+  };
+  settings.promptLibrary.push(prompt);
+  saveSettings();
+  return { ok: true, prompt: { ...prompt } };
+});
+
+ipcMain.handle('delete-prompt', (_e, id) => {
+  if (BUILTIN_PROMPTS.some((p) => p.id === id)) {
+    return { ok: false, deleted: false, error: 'Built-in prompts cannot be deleted' };
+  }
+  if (!Array.isArray(settings.promptLibrary)) settings.promptLibrary = [];
+  const before = settings.promptLibrary.length;
+  settings.promptLibrary = settings.promptLibrary.filter((p) => p.id !== id);
+  const deleted = settings.promptLibrary.length !== before;
+  if (deleted) saveSettings();
+  return { ok: true, deleted };
+});
+
+ipcMain.handle('get-pack-prompt', () => (
+  typeof settings.packPrompt === 'string' ? settings.packPrompt : ''
+));
+
+ipcMain.handle('set-pack-prompt', (_e, text) => {
+  if (typeof text !== 'string') return settings.packPrompt || '';
+  settings.packPrompt = text;
+  saveSettings();
+  return settings.packPrompt;
+});
+
+// ---------- IPC: Deterministic prompt refinement (Stage 1) ----------
+
+ipcMain.handle('refine-instruction', (_e, payload = {}) => {
+  const instruction = typeof payload.instruction === 'string' ? payload.instruction : '';
+  try {
+    if (settings.refinePrompts === false) {
+      return { ok: true, instruction, task: 'raw', notes: [], bypassed: true, disabled: true };
+    }
+    const targets = Array.isArray(payload.targets) ? payload.targets : [];
+    const mode = payload.mode === 'snippets'
+      ? 'snippets'
+      : (payload.mode === 'pack' ? 'pack' : 'files');
+    const res = refineInstruction(instruction, { targets, mode });
+    return { ok: true, ...res };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err.message || String(err),
+      instruction,
+      task: 'raw',
+      notes: [],
+    };
+  }
+});
+
+ipcMain.handle('get-refine-prompts', () => settings.refinePrompts !== false);
+
+ipcMain.handle('set-refine-prompts', (_e, on) => {
+  settings.refinePrompts = Boolean(on);
+  saveSettings();
+  return settings.refinePrompts;
+});
+
+// Expand `replace-in-sources` blocks into ordinary per-file edits. When files
+// are tagged in Edit mode, the rename is confined to that tagged set so the
+// file-specific intent is preserved; otherwise every indexed file is eligible
+// (subject to the block's INCLUDE globs and default exclusions).
+function expandWorkspaceEdits(edits) {
+  const tagged = editSet && editSet.size ? Array.from(editSet) : null;
+  const out = [];
+  for (const e of edits) {
+    if (e && e.action === 'replace-in-sources') {
+      const res = expandSourceRename(e, {
+        files: fileIndexer.index,
+        onlyPaths: tagged,
+      });
+      if (res.error) out.push({ ...e, action: 'replace', error: res.error });
+      else out.push(...res.edits);
+      continue;
+    }
+    out.push(e);
+  }
+  return { edits: out };
+}
+
 // Parse raw assistant text pasted into the Edit panel into validated edits.
 // Shared by preview and apply so both agree on matches.
 function parseValidateFromText(raw) {
@@ -1141,7 +1580,7 @@ function parseValidateFromText(raw) {
   if (edits.length === 0) {
     return { error: 'No SEARCH/REPLACE blocks or DELETE FILE actions found' };
   }
-  return { edits, validated: validateEdits(edits, allSourcePaths()) };
+  return { edits, validated: validateEdits(expandWorkspaceEdits(edits).edits, allSourcePaths()) };
 }
 
 // Preview the parsed reply as unified diffs without writing anything.
@@ -1667,7 +2106,6 @@ if (TEST_MODE) {
           ? terminalView.getBounds()
           : null,
     }),
-    nonces: () => Object.fromEntries(chatViewNonces),
     fixtures: () => CHAT_URLS,
     resize: (width, height) => {
       if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -1685,13 +2123,6 @@ if (TEST_MODE) {
       const v = chatViews.get(service);
       if (!v || v.webContents.isDestroyed()) return Promise.resolve(null);
       return v.webContents.executeJavaScript(expression, true).catch(() => null);
-    },
-    postToChat: (service, payload) => {
-      const v = chatViews.get(service);
-      if (!v || v.webContents.isDestroyed()) return Promise.resolve(false);
-      return v.webContents.executeJavaScript(
-        `window.postMessage(${JSON.stringify(payload)}, '*'); true;`
-      );
     },
   };
 }
@@ -1724,4 +2155,8 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   fileIndexer.stopWatching();
+  if (semanticIndexer) {
+    try { semanticIndexer.dispose(); } catch { /* best effort */ }
+    semanticIndexer = null;
+  }
 });

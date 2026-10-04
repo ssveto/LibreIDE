@@ -231,6 +231,72 @@ describe('per-block independence', () => {
   });
 });
 
+describe('match policies (ALL / #N / REGEX)', () => {
+  it('REPLACE ALL rewrites every occurrence', () => {
+    const abs = write('a.js', 'Aide up\nAide down\nAide all around\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nAide\n=======\nWebChat Libre\n>>>>>>> REPLACE ALL');
+    const results = applyEdits(validateEdits(edits, [ws]).edits);
+    expect(results[0].ok).toBe(true);
+    expect(fs.readFileSync(abs, 'utf8')).toBe(
+      'WebChat Libre up\nWebChat Libre down\nWebChat Libre all around\n'
+    );
+  });
+
+  it('REPLACE #2 targets only the second occurrence', () => {
+    const abs = write('a.js', 'x();\ny();\nx();\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nx();\n=======\nX();\n>>>>>>> REPLACE #2');
+    const results = applyEdits(validateEdits(edits, [ws]).edits);
+    expect(results[0].ok).toBe(true);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('x();\ny();\nX();\n');
+  });
+
+  it('REPLACE REGEX ALL uses the pattern with capture groups', () => {
+    const abs = write('a.js', 'name = "a";\nname = "b";\n');
+    const edits = parseEdits(
+      'FILE: a.js\n<<<<<<< SEARCH\nname = "(\\w)"\n=======\nname = "$1$1"\n>>>>>>> REPLACE REGEX ALL'
+    );
+    const results = applyEdits(validateEdits(edits, [ws]).edits);
+    expect(results[0].ok).toBe(true);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('name = "aa";\nname = "bb";\n');
+  });
+
+  it('without a policy a multi-match still errors', () => {
+    write('a.js', 'x();\nx();\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nx();\n=======\nX();\n>>>>>>> REPLACE');
+    const res = validateEdits(edits, [ws]);
+    expect(res.ok).toBe(false);
+    expect(res.edits[0].error).toMatch(/matches 2 times/);
+  });
+
+  it('reports an out-of-range #N', () => {
+    write('a.js', 'x();\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nx();\n=======\nX();\n>>>>>>> REPLACE #9');
+    const res = validateEdits(edits, [ws]);
+    expect(res.ok).toBe(false);
+    expect(res.edits[0].error).toMatch(/occurrence #9 not found/);
+  });
+
+  it('REPLACE ALL reconciles indentation across fuzzy hits', () => {
+    const abs = write('a.js', 'if (x) {\n        a();\n}\n');
+    const edits = parseEdits(
+      'FILE: a.js\n<<<<<<< SEARCH\n    a();\n=======\n    b();\n>>>>>>> REPLACE ALL'
+    );
+    const results = applyEdits(validateEdits(edits, [ws]).edits);
+    expect(results[0].ok).toBe(true);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('if (x) {\n        b();\n}\n');
+  });
+
+  it('shows every replacement site in the preview', () => {
+    write('a.js', 'Aide one\nAide two\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nAide\n=======\nX\n>>>>>>> REPLACE ALL');
+    const preview = previewEdits(validateEdits(edits, [ws]).edits);
+    expect(preview.ok).toBe(true);
+    expect(preview.previews[0].diff).toContain('-Aide one');
+    expect(preview.previews[0].diff).toContain('-Aide two');
+    expect(preview.previews[0].diff).toContain('+X one');
+  });
+});
+
 describe('previewEdits', () => {
   it('produces a diff without writing', () => {
     const abs = write('a.js', 'const a = 1;\n');

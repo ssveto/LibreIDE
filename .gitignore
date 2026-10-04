@@ -6,6 +6,10 @@ playwright-report
 test-results
 .tmp-test-data
 
+# Bundled embedding model weights (fetched via `npm run fetch:model`).
+resources/models/*/
+!resources/models/README.md
+
 AGENTS.md
 
 test-results

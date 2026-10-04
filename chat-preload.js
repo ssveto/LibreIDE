@@ -1,4 +1,4 @@
-const { ipcRenderer, contextBridge } = require('electron');
+const { ipcRenderer, webFrame } = require('electron');
 
 // Command-line flags the main process passes via `additionalArguments`.
 const argv = process.argv;
@@ -7,26 +7,178 @@ function arg(prefix) {
   return a ? a.slice(prefix.length) : null;
 }
 
-// ---------- Credential capture bridge ----------
-// Reads the nonce/service and forwards captured login credentials back. The
-// nonce is what makes this safe: without it, the message is ignored.
-(function () {
-  const NONCE   = arg('--aide-nonce=');
+// ---------- Identity parity (JS layer) ----------
+// The network-layer User-Agent / Client Hints are set by the main process.
+// This repairs the JS-side `navigator.userAgentData` so the two cannot
+// disagree. It is injected into the page's main world before any page script
+// runs and leaves no globals behind — it only redefines a prototype accessor.
+// The script is base64-encoded in `--aide-ua-data` because a sandboxed preload
+// cannot `require` local modules.
+(function installIdentity() {
+  const encoded = arg('--aide-ua-data=');
+  if (!encoded) return;
+  try {
+    const code = typeof atob === 'function'
+      ? atob(encoded)
+      : Buffer.from(encoded, 'base64').toString('utf8');
+    webFrame.executeJavaScriptInIsolatedWorld(0, [{ code }]);
+  } catch (err) {
+    // A fingerprint shim must never be able to break the chat view.
+  }
+})();
+
+// ---------- Credential autofill + capture (isolated world) ----------
+// All of this runs in the isolated preload world. The page cannot read these
+// values or reach ipcRenderer, so there is no window.postMessage/nonce bridge
+// and no `window.__aide*` globals for a site to fingerprint.
+(function credentialBridge() {
   const SERVICE = arg('--aide-service=');
+  if (!SERVICE) return;
 
-  if (!NONCE) return;
+  const EMAIL_SEL =
+    'input[type="email"], input[name="email"], input[name="login"], ' +
+    'input[name="username"], input[autocomplete="username"], ' +
+    'input[autocomplete="email"], input[placeholder*="mail" i]';
+  const PASS_SEL = 'input[type="password"]';
 
-  window.addEventListener('message', (ev) => {
-    const d = ev.data;
-    if (!d || d.__aide_nonce !== NONCE) return;
-    if (d.type === 'credentials' && d.email && d.password) {
-      ipcRenderer.send('chat-credentials-captured', {
-        service: SERVICE,
-        email: d.email,
-        password: d.password,
-      });
+  // Hermetic fixture pages are file:// with no service hostname; treat them as
+  // the service so E2E exercises the real capture path.
+  const FIXTURE = location.protocol === 'file:';
+
+  let creds = null;
+  let pending = null;
+  let saved = false;
+  let loggedInSince = 0;
+  let poller = null;
+  let tries = 0;
+  let autofillTimer = null;
+
+  function setNativeValue(el, value) {
+    const proto = Object.getPrototypeOf(el);
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, value);
+    else el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  const findEmail = () => document.querySelector(EMAIL_SEL);
+  const findPassword = () => document.querySelector(PASS_SEL);
+
+  function fillNow() {
+    if (!creds || !creds.email) return false;
+    let did = false;
+    const e = findEmail();
+    const p = findPassword();
+    if (e && !e.value) { setNativeValue(e, creds.email); did = true; }
+    if (p && !p.value) { setNativeValue(p, creds.password); did = true; }
+    const rm = document.querySelector(
+      'input[type="checkbox"][name*="remember" i], ' +
+      'input[type="checkbox"][id*="remember" i]'
+    );
+    if (rm && !rm.checked) rm.click();
+    return did;
+  }
+
+  function remember() {
+    const e = findEmail();
+    const p = findPassword();
+    if (e && p && e.value && p.value) {
+      pending = { email: e.value.trim(), password: p.value };
     }
+  }
+
+  function looksLoggedIn() {
+    const noPassword = !findPassword();
+    if (FIXTURE) return noPassword;
+    if (SERVICE === 'deepseek') {
+      return location.hostname.includes('deepseek.com')
+        && !location.pathname.startsWith('/sign_in')
+        && !location.pathname.startsWith('/sign-up')
+        && noPassword;
+    }
+    if (SERVICE === 'gemini') {
+      return location.hostname.includes('gemini.google.com') && noPassword;
+    }
+    if (SERVICE === 'glm') {
+      return location.hostname.includes('z.ai') && noPassword;
+    }
+    if (SERVICE === 'kimi') {
+      return (location.hostname.includes('kimi.com')
+        || location.hostname.includes('moonshot.cn')) && noPassword;
+    }
+    if (SERVICE === 'chatgpt') {
+      return (location.hostname.includes('chatgpt.com')
+        || location.hostname.includes('chat.openai.com')) && noPassword;
+    }
+    if (SERVICE === 'claude') {
+      return location.hostname.includes('claude.ai') && noPassword;
+    }
+    return false;
+  }
+
+  function startPolling() {
+    if (poller) return;
+    tries = 0;
+    poller = setInterval(() => {
+      tries++;
+      if (pending && !saved && looksLoggedIn()) {
+        // Require ~1.5s of stable "logged in" state so a transient render
+        // cannot trigger a false save prompt.
+        if (!loggedInSince) { loggedInSince = Date.now(); return; }
+        if (Date.now() - loggedInSince < 1500) return;
+
+        saved = true;
+        try {
+          ipcRenderer.send('chat-credentials-captured', { service: SERVICE, ...pending });
+        } catch (err) {}
+        pending = null;
+        clearInterval(poller); poller = null;
+      } else {
+        if (!looksLoggedIn()) loggedInSince = 0;
+        if (tries > 120) { clearInterval(poller); poller = null; }
+      }
+    }, 500);
+  }
+
+  function arm() {
+    document.addEventListener('focusin', (ev) => {
+      const t = ev.target;
+      if (!t || !t.matches) return;
+      if (t.matches(EMAIL_SEL) || t.matches(PASS_SEL)) fillNow();
+    }, true);
+
+    const onActivity = () => { remember(); startPolling(); };
+    document.addEventListener('input', onActivity, true);
+    document.addEventListener('change', onActivity, true);
+    document.addEventListener('submit', onActivity, true);
+    document.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest &&
+        ev.target.closest('button, [role="button"], input[type="submit"]');
+      if (btn) {
+        const label = (btn.innerText || btn.value || '').toLowerCase();
+        if (/sign\s*in|log\s*in|continue|next|submit/.test(label)) remember();
+      }
+      startPolling();
+    }, true);
+  }
+
+  ipcRenderer.on('aide-autofill', (_e, next) => {
+    creds = next || null;
+    if (autofillTimer) clearInterval(autofillTimer);
+    fillNow();
+    // Retry while a late-rendered form settles; bounded, so no long-lived timer.
+    let n = 0;
+    autofillTimer = setInterval(() => {
+      if (fillNow() || ++n > 120) { clearInterval(autofillTimer); autofillTimer = null; }
+    }, 250);
   });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', arm, { once: true });
+  } else {
+    arm();
+  }
 })();
 
 // ---------- State ----------
@@ -84,7 +236,28 @@ function applyTheme() {
 }
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
-setInterval(applyTheme, 2000);
+
+// Sites can flip their own theme (a class/attribute on <html>/<body>) without a
+// media-query change. Watch for that instead of polling every 2s, which kept
+// hidden views artificially busy and looked nothing like a real background tab.
+(function watchThemeChanges() {
+  let scheduled = false;
+  const schedule = () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => { scheduled = false; applyTheme(); });
+  };
+
+  const observer = new MutationObserver(schedule);
+  const start = () => {
+    for (const el of [document.documentElement, document.body]) {
+      if (el) observer.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    }
+  };
+
+  if (document.body) start();
+  else document.addEventListener('DOMContentLoaded', start, { once: true });
+})();
 
 function ensureDropdown() {
   if (dropdownEl && document.body.contains(dropdownEl)) return dropdownEl;
@@ -284,6 +457,7 @@ function normalizeText(s) {
 }
 
 document.addEventListener('input', (e) => {
+  applyTheme();
   const el = e.target;
   if (!isEditable(el)) return;
 
@@ -564,7 +738,3 @@ function removeQueryFromInput(inputEl) {
     inputEl.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
-
-contextBridge.exposeInMainWorld('localcontextBridge', {
-  version: '1.0.0',
-});

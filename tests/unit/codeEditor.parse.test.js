@@ -44,7 +44,47 @@ describe('parseEdits', () => {
 
   it('allows trailing text after the REPLACE marker', () => {
     const text = 'src/a.js\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE (applied)';
-    expect(parseEdits(text)).toHaveLength(1);
+    const edits = parseEdits(text);
+    expect(edits).toHaveLength(1);
+    // Unrecognized prose keeps the default unique-match policy (no `policy`).
+    expect(edits[0].policy).toBeUndefined();
+  });
+
+  it('parses a REPLACE ALL match policy', () => {
+    const text = 'FILE: a.js\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE ALL';
+    const edits = parseEdits(text);
+    expect(edits[0].policy).toMatchObject({ all: true, regex: false, index: 0 });
+  });
+
+  it('parses an indexed REPLACE #N policy', () => {
+    const text = 'FILE: a.js\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE #3';
+    expect(parseEdits(text)[0].policy).toMatchObject({ index: 3, all: false, regex: false });
+  });
+
+  it('parses a REGEX ALL policy with flags', () => {
+    const text = 'FILE: a.js\n<<<<<<< SEARCH\n\\bfoo\\b\n=======\nbar\n>>>>>>> REPLACE REGEX i ALL';
+    expect(parseEdits(text)[0].policy).toMatchObject({ regex: true, all: true, flags: 'i' });
+  });
+
+  it('parses a workspace-wide REPLACE ALL IN SOURCES block', () => {
+    const text = [
+      'ACTION: REPLACE ALL IN SOURCES',
+      'INCLUDE: ui/*.html, main.js',
+      '<<<<<<< SEARCH',
+      '\\bAide\\b',
+      '=======',
+      'WebChat Libre',
+      '>>>>>>> REPLACE REGEX ALL',
+    ].join('\n');
+    const edits = parseEdits(text);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({
+      action: 'replace-in-sources',
+      include: ['ui/*.html', 'main.js'],
+      oldText: '\\bAide\\b',
+      newText: 'WebChat Libre',
+    });
+    expect(edits[0].policy).toMatchObject({ regex: true, all: true });
   });
 
   it('preserves multi-line SEARCH and REPLACE content', () => {

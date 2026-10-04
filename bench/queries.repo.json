@@ -1,0 +1,88 @@
+[
+  { "_comment": "Real-corpus suite for the freeAI repo. Run: node bench/run.js --corpus main --queries bench/queries.repo.json --embedder real --model ~/.config/freeAI/models/bge-small-en-v1.5-int8/model.onnx   (or --corpus . for the whole repo). `files` are relative to main/." },
+
+  { "query": "rankAndSelect", "files": ["contextPack.js"] },
+  { "query": "how does the context pack decide what fits in the budget", "files": ["contextPack.js"] },
+  { "query": "assemble the budgeted pack from search results", "files": ["contextPack.js"] },
+  { "query": "fuse lexical and semantic results with reciprocal rank fusion", "files": ["contextPack.js", "embed/rrf.js"] },
+  { "query": "format the selected snippets into a markdown pack", "files": ["contextPack.js"] },
+  { "query": "detect boilerplate and license headers in a snippet", "files": ["contextPack.js"] },
+  { "query": "order the pack so the most relevant file comes first", "files": ["contextPack.js"] },
+  { "query": "check whether the files backing a pack changed on disk", "files": ["contextPack.js"] },
+
+  { "query": "reciprocalRankFusion", "files": ["embed/rrf.js"] },
+  { "query": "how are lexical and semantic results merged", "files": ["embed/rrf.js", "contextPack.js"] },
+
+  { "query": "chunkFile", "files": ["embed/chunker.js"] },
+  { "query": "split a file into symbol sized chunks", "files": ["embed/chunker.js"] },
+  { "query": "split an oversized function so it fits the model", "files": ["embed/chunker.js"] },
+  { "query": "how is a binary file detected before embedding", "files": ["embed/chunker.js"] },
+
+  { "query": "searchWorkspace", "files": ["search.js"] },
+  { "query": "run ripgrep and attach snippets to each hit", "files": ["search.js"] },
+  { "query": "fall back to scanning the in-memory index when ripgrep is missing", "files": ["search.js"] },
+  { "query": "what arguments are passed to ripgrep", "files": ["search.js"] },
+
+  { "query": "extractSnippet", "files": ["snippet.js"] },
+  { "query": "find the enclosing brace block for a line", "files": ["snippet.js"] },
+  { "query": "collect the import lines at the top of a file", "files": ["snippet.js"] },
+
+  { "query": "getFileSymbols", "files": ["symbols.js"] },
+  { "query": "parse ctags json output into symbols", "files": ["symbols.js"] },
+  { "query": "guess the declared name on a line", "files": ["symbols.js"] },
+
+  { "query": "clean up and classify the user instruction before sending", "files": ["refinePrompt.js"] },
+  { "query": "strip filler greetings from an instruction", "files": ["refinePrompt.js"] },
+  { "query": "add task specific guardrails to the prompt", "files": ["refinePrompt.js"] },
+
+  { "query": "parseEdits", "files": ["codeEditor.js"] },
+  { "query": "apply the search and replace blocks to disk", "files": ["codeEditor.js"] },
+  { "query": "locate the exact text a search block should replace", "files": ["codeEditor.js"] },
+  { "query": "build the reminder that restates the output format", "files": ["codeEditor.js"] },
+
+  { "query": "attach a file to the active chat service", "files": ["attach/attach-driver.js"] },
+  { "query": "drag and drop the file onto the composer", "files": ["attach/attach-driver.js"] },
+  { "query": "find the file input element on the page", "files": ["attach/findInput.js", "attach/deepseek.js"] },
+  { "query": "resolve which service adapter matches a url", "files": ["attach/index.js"] },
+  { "query": "probe the composer to see if a file was attached", "files": ["attach/probe.js"] },
+
+  { "query": "resolveTerminalCwd", "files": ["terminal.js"] },
+  { "query": "strip ansi escape codes from terminal output", "files": ["terminal.js"] },
+
+  { "query": "resolve a relative import to a file in the workspace", "files": ["importResolver.js"] },
+  { "query": "find the line where a name is declared", "files": ["importResolver.js"] },
+  { "query": "extract the imported names from an import statement", "files": ["importResolver.js"] },
+
+  { "query": "build a vector index and query it for similar code", "files": ["embed/indexer.js", "embed/vectorStore.js"] },
+  { "query": "store embeddings on disk and reload them", "files": ["embed/vectorStore.js"] },
+  { "query": "search the vector store by cosine similarity", "files": ["embed/vectorStore.js"] },
+  { "query": "debounce rapid file changes before re-embedding", "files": ["embed/indexer.js"] },
+  { "query": "map a lexical line hit onto its enclosing chunk", "files": ["embed/mapHits.js"] },
+
+  { "query": "download and verify the embedding model", "files": ["embed/model.js"] },
+  { "query": "run the onnx session with bounded threads", "files": ["embed/model.js"] },
+  { "query": "mean pool the token output into a sentence vector", "files": ["embed/model.js"] },
+  { "query": "check if the onnx runtime is installed", "files": ["embed/model.js"] },
+
+  { "query": "create the background worker that runs the embedder", "files": ["embed/taskWorker.js", "embed/worker.js"] },
+  { "query": "choose utilityProcess in production and worker_threads in tests", "files": ["embed/taskWorker.js"] },
+
+  { "query": "rerank semantic candidates by keyword overlap", "files": ["embed/reranker.js"] },
+
+  { "query": "expand a workspace wide rename into per file edits", "files": ["sourceRename.js"] },
+  { "query": "match a file against an include glob list", "files": ["sourceRename.js"] },
+
+  { "query": "match a conversation url to a service", "files": ["recents.js"] },
+  { "query": "build the new chat url for a service", "files": ["recents.js"] },
+
+  { "query": "build a browser user agent string", "files": ["userAgent.js"] },
+  { "query": "apply client hints to the session", "files": ["userAgent.js"] },
+
+  { "query": "index a folder and watch it for changes", "files": ["fileIndexer.js"] },
+  { "query": "fuzzy search filenames by substring", "files": ["fileIndexer.js"] },
+
+  { "query": "compute the side panel width for a service", "files": ["layout.js"] },
+  { "query": "clamp the terminal height to sane bounds", "files": ["layout.js"] },
+
+  { "query": "find which service an active url belongs to", "files": ["serviceUrl.js"] }
+]

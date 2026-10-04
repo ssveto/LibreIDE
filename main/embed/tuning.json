@@ -1,0 +1,10 @@
+{
+  "_comment": "Semantic retrieval tunables, measured with `npm run bench:tune` against this repo (see bench/README.md). Environment variables with the same names (e.g. AIDE_SEMANTIC_MIN) override these values. Values are model-specific: re-tune if you change the embedding model.",
+  "minSemanticScore": 0.35,
+  "semanticRelMargin": 0.90,
+  "lexicalWeight": 0.7,
+  "semanticWeight": 0.3,
+  "maxSemanticBoost": 1.35,
+  "rrfReference": 0.03333333333333333,
+  "rerankAlpha": 0.5
+}

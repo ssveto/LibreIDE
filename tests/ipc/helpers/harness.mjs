@@ -54,6 +54,9 @@ export async function launchMain(opts = {}) {
 
   process.env.AIDE_TEST = '1';
   process.env.AIDE_USER_DATA_DIR = userData;
+  // Semantic tests force the deterministic stub + thread transport.
+  process.env.AIDE_EMBEDDER = (opts.env && opts.env.AIDE_EMBEDDER) || 'stub';
+  process.env.AIDE_WORKER = (opts.env && opts.env.AIDE_WORKER) || 'thread';
 
   clearMain();
   require(MAIN_PATH);
@@ -104,6 +107,8 @@ function makeApi(userData) {
       try { fs.rmSync(userData, { recursive: true, force: true }); } catch {}
       delete process.env.AIDE_TEST;
       delete process.env.AIDE_USER_DATA_DIR;
+      delete process.env.AIDE_EMBEDDER;
+      delete process.env.AIDE_WORKER;
       clearMain();
     },
   };

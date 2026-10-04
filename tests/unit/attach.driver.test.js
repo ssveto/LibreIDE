@@ -32,8 +32,10 @@ function makeWc({ dropCenter = null, success = false, attachThrows = false } = {
   const listeners = new Map();
   const debuggerApi = {
     _attached: false,
+    _detachCalls: 0,
     isAttached() { return this._attached; },
     attach() { if (attachThrows) throw new Error('boom'); this._attached = true; },
+    detach() { this._detachCalls++; this._attached = false; },
     on(ev, fn) { listeners.set(ev, fn); },
     removeListener(ev) { listeners.delete(ev); },
     sendCommand: vi.fn(async (method, params = {}) => {
@@ -127,6 +129,19 @@ describe('attachFileToService: Tier 2 (legacy direct CDP)', () => {
     const sent = methods(wc);
     expect(sent).toContain('DOM.setFileInputFiles');
     expect(sent).toContain('Runtime.releaseObject');
+    // The debugger session we opened must be closed again.
+    expect(wc.debugger._detachCalls).toBe(1);
+    expect(wc.debugger.isAttached()).toBe(false);
+  });
+
+  it('leaves a pre-existing debugger session attached', async () => {
+    const wc = makeWc();
+    wc.debugger._attached = true; // someone else is already using CDP
+    const res = await attachFileToService(wc, 'deepseek', tmpFile);
+
+    expect(res.success).toBe(true);
+    expect(wc.debugger._detachCalls).toBe(0);
+    expect(wc.debugger.isAttached()).toBe(true);
   });
 
   it('skips Tier 1 entirely under ATTACH_FORCE_LEGACY=1', async () => {
