@@ -141,6 +141,13 @@ model or touches a live site.**
   Note: **`rg` and Tree-sitter are orthogonal** — `rg` is corpus-wide text
   search (search panel, reference expansion, the lexical half of the pack);
   Tree-sitter is single-file parsing. Tree-sitter does not replace `rg`.
+  - **Follow-on (wider blast radius):** Tree-sitter could also replace
+    `getFileSymbols` in `main/symbols.js`, which `contextPack.js` uses for
+    definition classification (`classifyHit` / `looksLikeDefinition`) and
+    `firstDeclaredName`. Keep the first cut scoped to the worker symbol seam
+    (`resolveSymbols` in `main/embed/worker.js`); treat the `main/symbols.js` /
+    `contextPack.js` swap as a separate follow-on, since it changes pack
+    classification and symbol naming across the whole app.
 
 ## Non-goals (deferred)
 
