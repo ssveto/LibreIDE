@@ -9,7 +9,9 @@ const fs = require('fs');
 // change forces a rebuild instead of silently mixing incompatible vectors.
 
 const MAGIC = 'AVEC';
-const STORE_VERSION = 1;
+// Bump when the chunker or stored metadata changes so a stale on-disk store is
+// discarded and rebuilt instead of silently mixing incompatible chunks.
+const STORE_VERSION = 3;
 const HEADER_BYTES = 8; // 4-byte magic + 4-byte big-endian header length
 
 function l2normalize(vec) {
@@ -191,6 +193,7 @@ class VectorStore {
       return null;
     }
     if (!meta || !Array.isArray(meta.items)) return null;
+    if (Number(meta.version) !== STORE_VERSION) return null;
     if (expectedModelId != null && meta.modelId !== expectedModelId) return null;
 
     const dim = Number(meta.dim) || 0;

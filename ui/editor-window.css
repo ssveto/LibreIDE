@@ -1,0 +1,23 @@
+/* Detached code-editor window shell. Reuses the sidebar's header / container
+   styles from style.css; this file only makes the shell fill the OS window. */
+
+html,
+body.editor-window-body {
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+.editor-window-shell {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #1c1c1e;
+  border-left: 1px solid #2c2c2e;
+}
+
+.editor-window-shell .editor-container {
+  flex: 1;
+  min-height: 0;
+}

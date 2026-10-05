@@ -8,8 +8,9 @@ body {
   padding: 0;
   height: 100vh;
   overflow: hidden;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu,
-    "Helvetica Neue", sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Ubuntu,
+    'Helvetica Neue', sans-serif;
   background: #1c1c1e;
   color: #f5f5f7;
   user-select: none;
@@ -19,6 +20,7 @@ body {
 
 #toolbar {
   position: relative;
+  z-index: 50;
   height: 52px;
   display: flex;
   align-items: center;
@@ -27,13 +29,15 @@ body {
   background: #1c1c1e;
   border-bottom: 1px solid #2c2c2e;
   -webkit-app-region: drag;
-  overflow: hidden;
+  /* Visible so the reopen-history dropdown can escape the toolbar; the tab
+     strip handles its own horizontal scrolling. */
+  overflow: visible;
 }
 
-
 #toolbar .brand,
-#toolbar .service-switcher,
-#toolbar #quickBar,
+#toolbar .tab-strip,
+#toolbar .tab-history-wrap,
+#toolbar .home-btn,
 #toolbar button {
   -webkit-app-region: no-drag;
 }
@@ -82,7 +86,9 @@ body {
   font-weight: 500;
   border-radius: 6px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -105,6 +111,15 @@ body {
   outline: none;
   flex: 0 1 auto;
   min-width: 0;
+  color-scheme: dark;
+}
+
+/* Native option popups on Linux ignore the control's background, so the text
+   rendered light-on-light. Force dark colors on the options themselves. */
+.toolbar-select option,
+.toolbar-select optgroup {
+  background-color: #2c2c2e;
+  color: #f5f5f7;
 }
 
 .toolbar-select:hover {
@@ -115,37 +130,217 @@ body {
   border-color: #0a84ff;
 }
 
-/* Narrow mode: swap the button rows for the dropdowns. */
-#toolbar.toolbar-narrow .service-btn,
-#toolbar.toolbar-narrow .quick-recent {
+/* ---------- Tab strip ---------- */
+
+.home-btn {
+  height: 32px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #c7c7cc;
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.home-btn:hover {
+  color: #ffffff;
+  background: #2c2c2e;
+}
+
+.home-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.home-btn-label {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .home-btn-label {
+    display: none;
+  }
+}
+
+.tab-new-btn {
+  flex: 0 0 auto;
+}
+
+.tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tab-strip::-webkit-scrollbar {
   display: none;
 }
 
-#toolbar.toolbar-narrow .service-switcher {
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  max-width: 180px;
+  background: rgba(44, 44, 46, 0.62);
+  border: 1px solid rgba(120, 120, 128, 0.26);
+  border-radius: 8px;
+  color: #d1d1d6;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.tab:hover {
+  background: rgba(58, 58, 60, 0.85);
+  color: #ffffff;
+}
+
+.tab.active {
+  background: #141416;
+  border-color: #0a84ff;
+  color: #ffffff;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
+}
+
+.tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8e8e93;
+  flex: 0 0 auto;
+}
+
+.tab-dot-home {
+  background: #5e9eff;
+}
+.tab-dot-deepseek {
+  background: #4d6bfe;
+}
+.tab-dot-gemini {
+  background: #4285f4;
+}
+.tab-dot-glm {
+  background: #16a34a;
+}
+.tab-dot-kimi {
+  background: #ff7a45;
+}
+.tab-dot-claude {
+  background: #d97757;
+}
+.tab-dot-chatgpt {
+  background: #10a37f;
+}
+.tab-dot-qwen {
+  background: #615ced;
+}
+.tab-dot-mistral {
+  background: #fa520f;
+}
+.tab-dot-minimax {
+  background: #e0218a;
+}
+
+.tab-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.tab-close {
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
   background: transparent;
+  color: inherit;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.6;
+  flex: 0 0 auto;
   padding: 0;
 }
 
-#toolbar:not(.toolbar-narrow) #serviceSelect,
-#toolbar:not(.toolbar-narrow) #recentSelect {
-  display: none;
+.tab-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.14);
 }
 
-#toolbar.toolbar-narrow .brand-name {
-  display: none;
+.tab-history-wrap {
+  position: relative;
+  flex: 0 0 auto;
 }
 
-.service-btn:hover {
-  color: #ffffff;
+.tab-history-menu {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  z-index: 60;
+  min-width: 240px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 4px;
+  background: #2c2c2e;
+  border: 1px solid #3a3a3c;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
+.tab-history-item {
+  text-align: left;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  color: #e8e8e8;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
-/* Active / Selected state (Darker background with inset shade) */
-.service-btn.active {
-  background-color: #141416;          /* Darker tint */
-  border-color: #007aff;             /* Optional subtle highlight border */
-  color: #ffffff;
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
+.tab-history-item:hover {
+  background: #3a3a3c;
+}
+
+.tab-history-empty {
+  padding: 10px;
+  color: #8a8a8a;
+  font-size: 12px;
+  text-align: center;
 }
 
 .spacer {
@@ -184,7 +379,10 @@ body {
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -242,7 +440,10 @@ body {
   border-radius: 6px;
   cursor: pointer;
   font-size: 15px;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
   -webkit-app-region: drag;
 }
 
@@ -266,7 +467,10 @@ body {
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   -webkit-app-region: no-drag;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
 }
 
 .index-badge:hover {
@@ -357,9 +561,9 @@ body {
   top: 52px;
   right: 0;
   bottom: 0;
-  width: 320px;              /* authoritative width is set by JS */
+  width: 320px; /* authoritative width is set by JS */
   min-width: 280px;
-  max-width: none;           /* JS owns the window-relative cap */
+  max-width: none; /* JS owns the window-relative cap */
   background: #1c1c1e;
   border-left: 1px solid #2c2c2e;
   display: flex;
@@ -379,7 +583,7 @@ body {
 }
 
 .panel-resizer::after {
-  content: "";
+  content: '';
   position: absolute;
   left: 2px;
   top: 0;
@@ -431,7 +635,7 @@ body {
 .search-options .opt {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   cursor: pointer;
 }
 
@@ -501,7 +705,9 @@ body {
   padding: 2px 6px;
   font-size: 11px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 
 .copy-btn:hover {
@@ -598,6 +804,24 @@ body {
   color: #c7c7cc;
 }
 
+/* Per-hit "open in code editor at this line" affordance inside the summary. */
+.result-hit > summary .result-open {
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #8e8e93;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.result-hit > summary .result-open:hover {
+  background: #3a3a3c;
+  color: #ffffff;
+}
+
 .snippet-pre {
   margin: 0;
   padding: 8px 10px;
@@ -687,26 +911,71 @@ body {
 }
 
 /* Shared syntax token colors (search snippets) */
-.tok-comment { color: #6b7280; font-style: italic; }
-.tok-keyword { color: #c792ea; }
-.tok-control { color: #ff7bd5; }
-.tok-string { color: #c3e88d; }
-.tok-number { color: #f78c6c; }
-.tok-function { color: #82aaff; }
-.tok-property { color: #c792ea; }
-.tok-type { color: #ffcb6b; }
-.tok-def { color: #82aaff; }
-.tok-variable { color: #eeffff; }
-.tok-operator { color: #89ddff; }
-.tok-meta { color: #89ddff; }
-.tok-heading { color: #82aaff; font-weight: 600; }
-.tok-emphasis { font-style: italic; }
-.tok-link { color: #89ddff; text-decoration: underline; }
-.tok-escape { color: #89ddff; }
-.tok-invalid { color: #ff5370; }
-.tok-deleted { color: #ff5370; text-decoration: line-through; }
-.tok-inserted { color: #c3e88d; text-decoration: underline; }
-.tok-changed { color: #ffcb6b; }
+.tok-comment {
+  color: #6b7280;
+  font-style: italic;
+}
+.tok-keyword {
+  color: #c792ea;
+}
+.tok-control {
+  color: #ff7bd5;
+}
+.tok-string {
+  color: #c3e88d;
+}
+.tok-number {
+  color: #f78c6c;
+}
+.tok-function {
+  color: #82aaff;
+}
+.tok-property {
+  color: #c792ea;
+}
+.tok-type {
+  color: #ffcb6b;
+}
+.tok-def {
+  color: #82aaff;
+}
+.tok-variable {
+  color: #eeffff;
+}
+.tok-operator {
+  color: #89ddff;
+}
+.tok-meta {
+  color: #89ddff;
+}
+.tok-heading {
+  color: #82aaff;
+  font-weight: 600;
+}
+.tok-emphasis {
+  font-style: italic;
+}
+.tok-link {
+  color: #89ddff;
+  text-decoration: underline;
+}
+.tok-escape {
+  color: #89ddff;
+}
+.tok-invalid {
+  color: #ff5370;
+}
+.tok-deleted {
+  color: #ff5370;
+  text-decoration: line-through;
+}
+.tok-inserted {
+  color: #c3e88d;
+  text-decoration: underline;
+}
+.tok-changed {
+  color: #ffcb6b;
+}
 
 .result-lang {
   flex-shrink: 0;
@@ -715,6 +984,22 @@ body {
   text-transform: uppercase;
   color: #8e8e93;
   background: #2c2c2e;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+/* Filename match (file itself, no content hits) above the code results. */
+.result-file-match .result-file-header {
+  background: #23262e;
+}
+
+.result-name-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: #5e9eff;
+  background: rgba(94, 158, 255, 0.16);
   border-radius: 4px;
   padding: 1px 5px;
 }
@@ -761,6 +1046,32 @@ body {
 
 .editor-header-spacer {
   flex: 1;
+}
+
+/* Dock / pop-out toggle: `<=` to detach, `=>` to reattach. */
+.editor-arrow-btn {
+  flex-shrink: 0;
+  min-width: 32px;
+  height: 26px;
+  padding: 0 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #c7c7cc;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.editor-arrow-btn:hover {
+  background: #2c2c2e;
+  color: #ffffff;
+  border-color: #3a3a3c;
 }
 
 .primary-btn {
@@ -851,12 +1162,12 @@ body {
   font-size: 11px;
 }
 
-.editor-container .cm-panel.cm-search [name="close"] {
+.editor-container .cm-panel.cm-search [name='close'] {
   color: #c7c7cc;
   font-size: 16px;
 }
 
-.editor-container .cm-panel.cm-search [name="close"]:hover {
+.editor-container .cm-panel.cm-search [name='close']:hover {
   color: #ffffff;
 }
 
@@ -1144,6 +1455,40 @@ body {
   align-items: stretch;
 }
 
+/* The context pack is the one thing worth maximizing: give it more room and
+   tighter chrome so the code list dominates the modal. */
+.pack-workspace {
+  width: 96vw;
+  max-width: 1600px;
+  height: 92vh;
+}
+
+.pack-workspace .edit-card {
+  padding: 14px 18px;
+}
+
+/* Title + explanation that replaced the old "Context pack" heading. */
+.pack-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 12px;
+}
+
+.pack-head-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #f5f5f7;
+}
+
+.pack-head-sub {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #a1a1a6;
+}
+
 .edit-card {
   flex: 1;
   min-width: 0;
@@ -1307,6 +1652,81 @@ body {
   color: #d1d1d6;
 }
 
+.edit-preview-diff.hidden {
+  display: none;
+}
+
+/* Interactive CodeMirror merge view. The container scrolls as a whole; each
+   MergeView editor sizes to its content. */
+.edit-preview-merge {
+  overflow: auto;
+  max-height: 100%;
+  padding: 4px 0;
+}
+
+.edit-preview-merge.hidden {
+  display: none;
+}
+
+.edit-preview-merge .cm-mergeView {
+  font-size: 11px;
+}
+
+.edit-preview-merge .merge-label {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #a1a1a6;
+  background: #2c2c2e;
+  border-bottom: 1px solid #3a3a3c;
+}
+
+.edit-preview-notice {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: #ffcb6b;
+  background: rgba(255, 203, 107, 0.08);
+  border-bottom: 1px solid #3a3a3c;
+}
+
+.edit-preview-notice.hidden {
+  display: none;
+}
+
+.edit-watch-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #a1a1a6;
+  cursor: pointer;
+  user-select: none;
+}
+
+.edit-watch-toggle input {
+  accent-color: #0a84ff;
+}
+
+/* Unread-reply dot on the toolbar Edit button. */
+.icon-btn.has-notice {
+  position: relative;
+}
+
+.icon-btn.has-notice::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0a84ff;
+}
+
 .edit-result-status {
   margin-top: 10px;
   font-size: 12px;
@@ -1386,7 +1806,9 @@ body {
   cursor: pointer;
 }
 
-.pack-preset:hover { background: #48484a; }
+.pack-preset:hover {
+  background: #48484a;
+}
 
 .pack-preset.active {
   background: #0a84ff;
@@ -1421,10 +1843,14 @@ body {
   height: 100%;
   width: 0;
   background: #0a84ff;
-  transition: width 0.15s ease, background 0.15s ease;
+  transition:
+    width 0.15s ease,
+    background 0.15s ease;
 }
 
-.pack-meter-fill.over { background: #ff453a; }
+.pack-meter-fill.over {
+  background: #ff453a;
+}
 
 .pack-summary {
   font-size: 11px;
@@ -1456,11 +1882,125 @@ body {
   color: #d1d1d6;
 }
 
-.pack-candidate label:hover { background: rgba(255, 255, 255, 0.05); }
+.pack-candidate label:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
 
-.pack-candidate.excluded { opacity: 0.45; }
+.pack-candidate.excluded {
+  opacity: 0.45;
+}
 
-.pack-candidate input[type="checkbox"] { flex-shrink: 0; }
+.pack-candidate input[type='checkbox'] {
+  flex-shrink: 0;
+}
+
+/* File -> instances tree: one file node with its matches nested below. */
+.pack-file,
+.pack-root {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Master node above every file: select/deselect all results at once. */
+.pack-root > .pack-file-header {
+  border-bottom: 1px solid #3a3a3c;
+  border-radius: 6px 6px 0 0;
+}
+
+.pack-root > .pack-children {
+  padding-top: 2px;
+}
+
+/* Per-file "open in code editor" button on the file header row. */
+.pack-open {
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid #48484a;
+  color: #8e8e93;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.pack-open:hover {
+  border-color: #0a84ff;
+  color: #0a84ff;
+}
+
+.pack-file-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f2f2f7;
+}
+
+.pack-file-header:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.pack-file-check {
+  flex-shrink: 0;
+}
+
+.pack-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.pack-file-count {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #8e8e93;
+  background: rgba(142, 142, 147, 0.18);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.pack-children {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: relative;
+}
+
+.pack-children::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 0;
+  bottom: 6px;
+  width: 1px;
+  background: #3a3a3c;
+}
+
+.pack-file.excluded > .pack-file-header,
+.pack-file.excluded > .pack-children,
+.pack-root.excluded > .pack-file-header,
+.pack-root.excluded > .pack-children {
+  opacity: 0.5;
+}
+
+/* Instance labels show the symbol/function; keep them LTR (unlike file paths). */
+.pack-child-name {
+  direction: ltr;
+  text-align: left;
+}
 
 .pack-kind {
   flex-shrink: 0;
@@ -1472,9 +2012,18 @@ body {
   font-weight: 600;
 }
 
-.pack-kind.kind-definition { background: rgba(50, 215, 75, 0.18); color: #32d74b; }
-.pack-kind.kind-declaration { background: rgba(94, 158, 255, 0.18); color: #5e9eff; }
-.pack-kind.kind-window { background: rgba(142, 142, 147, 0.22); color: #a1a1a6; }
+.pack-kind.kind-definition {
+  background: rgba(50, 215, 75, 0.18);
+  color: #32d74b;
+}
+.pack-kind.kind-declaration {
+  background: rgba(94, 158, 255, 0.18);
+  color: #5e9eff;
+}
+.pack-kind.kind-window {
+  background: rgba(142, 142, 147, 0.22);
+  color: #a1a1a6;
+}
 
 .pack-cand-path {
   flex: 1;
@@ -1502,12 +2051,169 @@ body {
   border: 1px solid #3a3a3c;
   border-radius: 8px;
   padding: 10px 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   color: #e5e5ea;
+  white-space: normal;
+}
+
+/* Raw mode shows the exact payload, so keep it monospace + pre-wrap. */
+.pack-preview.raw {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Unified pack list: collapsible file sections whose declaration rows carry
+   their own include checkbox, actions, and syntax-highlighted code. */
+.pack-list {
+  gap: 6px;
+}
+
+.pack-file-sec {
+  border: 1px solid #2c2c2e;
+  border-radius: 6px;
+  background: #171719;
+  overflow: hidden;
+}
+
+.pack-file-sec > .pack-file-header {
+  background: #232325;
+  border-radius: 0;
+}
+
+.pack-file-sec > .pack-file-header:hover {
+  background: #2a2a2c;
+}
+
+.pack-file-sec.open > .pack-file-header {
+  border-bottom: 1px solid #2c2c2e;
+}
+
+/* Collapsed file sections hide their rows; the root's children always show. */
+.pack-file:not(.open) > .pack-children {
+  display: none;
+}
+
+.pack-disclosure {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: #8e8e93;
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pack-disclosure::before {
+  content: '\25B8';
+  transition: transform 0.12s ease;
+}
+
+.pack-file-sec.open .pack-disclosure::before {
+  transform: rotate(90deg);
+}
+
+.pack-disclosure:hover {
+  color: #f2f2f7;
+}
+
+.pack-file-ranges {
+  flex: 0 1 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #636366;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Declaration row: label + actions on one line, highlighted code beneath. */
+.pack-candidate-row {
+  display: flex;
+  align-items: center;
+}
+
+.pack-candidate-row label {
+  flex: 1;
+  min-width: 0;
+}
+
+.pack-code-wrap {
+  padding: 0 0 6px 22px;
+}
+
+.pack-imports {
+  list-style: none;
+}
+
+.pack-imports-head {
+  padding: 4px 6px 2px 22px;
+}
+
+.pack-imports-label {
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: #636366;
+}
+
+.pack-code {
+  max-height: none;
+  border-top: none;
+  border-radius: 6px;
+  padding: 6px 0;
+}
+
+/* Rendered / Raw segmented toggle, shared by Home and the pack overlay. */
+.preview-modes {
+  display: inline-flex;
+  flex: 0 0 auto;
+  border: 1px solid #3a3a3c;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+/* In the overlay header, keep the toggle grouped with the size/token meta. */
+.edit-card-header-right {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 8px;
+  min-width: 0;
+}
+
+.preview-mode-btn {
+  border: 0;
+  background: transparent;
+  color: #a1a1a6;
+  font-size: 10px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 500;
+}
+
+.preview-mode-btn + .preview-mode-btn {
+  border-left: 1px solid #3a3a3c;
+}
+
+.preview-mode-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.preview-mode-btn.active {
+  background: #0a84ff;
+  color: #ffffff;
 }
 
 .pack-header-actions {
@@ -1517,10 +2223,31 @@ body {
 
 .pack-expand {
   display: flex;
-  gap: 14px;
+  gap: 9px;
   flex-shrink: 0;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  margin-left: 12px;
   flex-wrap: wrap;
+}
+
+/* Compact tick options shared by the Home composer and the pack overlay. */
+.pack-expand .opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.2;
+  color: #a1a1a6;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pack-expand .opt input[type='checkbox'] {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: #5e9eff;
 }
 
 .semantic-banner {
@@ -1596,7 +2323,8 @@ body {
 
 .pack-candidate {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
 }
 
 .pack-candidate label {
@@ -1621,8 +2349,14 @@ body {
   color: #ff453a;
 }
 
-.pack-kind.kind-reference { background: rgba(255, 159, 10, 0.18); color: #ff9f0a; }
-.pack-kind.kind-import { background: rgba(191, 90, 242, 0.18); color: #bf5af2; }
+.pack-kind.kind-reference {
+  background: rgba(255, 159, 10, 0.18);
+  color: #ff9f0a;
+}
+.pack-kind.kind-import {
+  background: rgba(191, 90, 242, 0.18);
+  color: #bf5af2;
+}
 
 .pack-whole {
   flex-shrink: 0;
@@ -1651,10 +2385,20 @@ body {
 
 .pack-prompt {
   flex: 0 0 auto;
-  height: 26%;
-  min-height: 80px;
-  max-height: 200px;
-  margin-bottom: 10px;
+  height: 135px;
+  min-height: 88px;
+  max-height: 152px;
+  margin-bottom: 4px;
+}
+
+/* Keep the prompt and the action row tight so the code list stays tall. */
+.pack-workspace .edit-result-status {
+  margin-top: 4px;
+  min-height: 14px;
+}
+
+.pack-workspace .edit-card-actions {
+  margin-top: 6px;
 }
 
 /* Saved-prompt dropdown rows shared by the Edit and Context Pack cards. */
@@ -1673,9 +2417,18 @@ body {
   padding: 0 8px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.15);
-  background: rgba(255, 255, 255, 0.05);
-  color: inherit;
+  background: #2c2c2e;
+  color: #f5f5f7;
   font-size: 12px;
+  color-scheme: dark;
+}
+
+/* Keep the option popup readable: on Linux it does not inherit the control's
+   background, which previously left the options invisible (white on white). */
+.prompt-select option,
+.prompt-select optgroup {
+  background-color: #2c2c2e;
+  color: #f5f5f7;
 }
 
 .prompt-select:focus {
@@ -1717,4 +2470,247 @@ body {
   font-size: 11px;
   color: #a1a1a6;
   margin: -2px 0 8px 0;
+}
+
+/* ---------- Home / new-tab composer ---------- */
+
+.home-page {
+  position: absolute;
+  inset: 52px 0 0 0;
+  /* Fill the viewport: the page never scrolls, the context list does. */
+  overflow: hidden;
+  display: flex;
+  background: #1c1c1e;
+  z-index: 5;
+  -webkit-app-region: no-drag;
+}
+
+.home-inner {
+  /* Wide enough that the context pack can out-span the prompt by ~20%. */
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.home-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 650;
+  color: #f5f5f7;
+  text-align: center;
+}
+
+.home-subtitle {
+  margin: -8px 0 8px;
+  color: #a1a1a6;
+  font-size: 13px;
+  text-align: center;
+}
+
+.home-pack {
+  border: 1px solid #2c2c2e;
+  border-radius: 10px;
+  background: #232325;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* Absorbs the leftover viewport height so the page never scrolls. */
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.home-pack-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.home-pack-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e8e8e8;
+}
+
+/* Single full-width context list for the Home composer. */
+.home-pack-list-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.home-pack-list-head .pack-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.home-pack-col-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #a1a1a6;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.home-pack-row {
+  display: flex;
+  gap: 8px;
+}
+
+.home-pack-row .pack-query {
+  flex: 1 1 auto;
+  margin-bottom: 0;
+}
+
+/* Inline budget control in the Home options row (costs no extra row height).
+   `margin-left:auto` pushes it to the far right, away from the tick boxes. */
+.home-budget {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.home-budget .pack-slider {
+  flex: 0 0 auto;
+  width: 96px;
+  min-width: 0;
+}
+
+.home-budget .pack-budget-value {
+  min-width: 44px;
+}
+
+.home-pack-meter {
+  margin: 0;
+}
+
+.home-pack-candidates {
+  /* Fills whatever height the pack has left; scrolls internally. */
+  flex: 1 1 auto;
+  min-height: 110px;
+}
+
+.home-pack-preview {
+  flex: 1 1 auto;
+  min-height: 110px;
+  margin: 0;
+}
+
+.home-prompt-wrap {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  /* Prompt is the narrower reference: the pack above is ~20% wider. */
+  max-width: 1000px;
+  align-self: center;
+  box-sizing: border-box;
+}
+
+.home-prompt {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  min-height: 72px;
+  max-height: 160px;
+  overflow-y: auto;
+  /* Extra bottom room so typed text never slides under the send button. */
+  padding: 14px 16px 52px;
+  background: #232325;
+  border: 1px solid #3a3a3c;
+  border-radius: 10px;
+  color: #f5f5f7;
+  font-size: 14px;
+  line-height: 1.5;
+  font-family: inherit;
+  outline: none;
+}
+
+.home-prompt:focus {
+  border-color: #0a84ff;
+}
+
+.home-send-btn {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+}
+
+.home-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 1000px;
+  align-self: center;
+  box-sizing: border-box;
+}
+
+.home-control-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #a1a1a6;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.home-model {
+  max-width: 200px;
+}
+
+.home-route-reason {
+  font-size: 12px;
+  color: #5e9eff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-prompt-select {
+  max-width: 220px;
+}
+
+.home-status {
+  font-size: 12px;
+  color: #a1a1a6;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.home-status.error {
+  color: #ff6961;
+}
+
+/* On shorter windows, reclaim vertical room so everything still fits. */
+@media (max-height: 720px) {
+  .home-inner {
+    padding: 14px 24px 12px;
+    gap: 8px;
+  }
+
+  .home-title {
+    font-size: 20px;
+  }
+
+  .home-subtitle {
+    display: none;
+  }
+
+  .home-prompt {
+    min-height: 64px;
+    max-height: 120px;
+  }
 }

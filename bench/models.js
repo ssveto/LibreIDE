@@ -20,7 +20,7 @@ const { loadSuite, reconcileCases } = require('./corpus');
 const { runSuite } = require('./lib');
 
 const DEFAULT_MODELS = [
-  { name: 'bge-small-en-v1.5', dir: path.join(os.homedir(), '.config', 'freeAI', 'models', 'bge-small-en-v1.5-int8') },
+  { name: 'bge-small-en-v1.5', dir: path.join(os.homedir(), '.config', 'LibreIDE', 'models', 'bge-small-en-v1.5-int8') },
   { name: 'all-MiniLM-L6-v2', dir: '/tmp/opencode/models/minilm' },
   { name: 'bge-base-en-v1.5', dir: '/tmp/opencode/models/bge-base' },
   { name: 'jina-code-v2-base', dir: '/tmp/opencode/models/jina-code' },

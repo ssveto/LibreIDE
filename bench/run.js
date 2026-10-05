@@ -150,8 +150,8 @@ async function runVariant({ kind, storeDir, files, roots, cases, k, rerank = nul
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const { k, json, embedder, model, tokenizer, userData } = args;
-  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-bench-store-'));
-  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-bench-ws-'));
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-bench-store-'));
+  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-bench-ws-'));
   const notes = [];
 
   try {
@@ -177,7 +177,7 @@ async function main() {
 
     let realProbe = { ok: false, reason: 'not requested' };
     if (requiresReal(embedder)) {
-      const effectiveUserData = userData || path.join(os.homedir(), '.config', 'freeAI');
+      const effectiveUserData = userData || path.join(os.homedir(), '.config', 'LibreIDE');
       realProbe = probeReal(model, effectiveUserData, tokenizer);
       if (realProbe.ok) {
         files.modelPath = realProbe.modelPath;

@@ -12,23 +12,23 @@ test.describe('app lifecycle', () => {
     ctx = null;
   });
 
-  test('launches the Aide window with the default chat views', async () => {
-    ctx = await launchApp();
-    await expect(ctx.window).toHaveTitle('Aide');
+  test('launches the LibreIDE window with a Home tab', async () => {
+    ctx = await launchApp({ service: false });
+    await expect(ctx.window).toHaveTitle('LibreIDE');
 
     const state = await ctx.state();
-    expect(state.activeService).toBe('deepseek');
-    expect(state.chatServices).toEqual(expect.arrayContaining(['deepseek', 'gemini']));
-    expect(state.chatVisible).toBe(true);
+    expect(state.activeTabKind).toBe('home');
+    expect(state.chatServices).toEqual([]);
+    await expect(ctx.window.locator('#homePage')).toBeVisible();
   });
 
   test('a second instance exits instead of taking the lock', async () => {
-    ctx = await launchApp();
+    ctx = await launchApp({ service: false });
     const exitCode = await spawnSecondInstance(ctx.userData);
     expect(typeof exitCode).toBe('number');
 
     // The first instance is unaffected and still responsive.
-    await expect(ctx.window).toHaveTitle('Aide');
-    expect((await ctx.state()).activeService).toBe('deepseek');
+    await expect(ctx.window).toHaveTitle('LibreIDE');
+    expect((await ctx.state()).activeTabKind).toBe('home');
   });
 });

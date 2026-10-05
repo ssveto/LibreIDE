@@ -23,10 +23,14 @@ const MANIFEST_PATH = path.join(__dirname, '..', 'resources', 'models', 'manifes
 async function main() {
   const explicitUrl = process.env.MODEL_URL || process.argv[2] || undefined;
   const explicitSha = process.env.MODEL_SHA256 || undefined;
+  const explicitTokUrl = process.env.TOKENIZER_URL || undefined;
+  const explicitTokSha = process.env.TOKENIZER_SHA256 || undefined;
 
   const resolved = resolveModelDownload({
     url: explicitUrl,
     sha256: explicitSha,
+    tokenizerUrl: explicitTokUrl,
+    tokenizerSha256: explicitTokSha,
     // Only fall back to the pinned manifest when the caller did not override
     // the URL, so a custom MODEL_URL is not paired with the manifest checksum.
     manifestPaths: explicitUrl ? [] : [MANIFEST_PATH],
@@ -41,7 +45,8 @@ async function main() {
   }
 
   const modelId = resolved.modelId || DEFAULT_MODEL.id;
-  const dest = path.join(__dirname, '..', 'resources', 'models', modelId, 'model.onnx');
+  const dir = path.join(__dirname, '..', 'resources', 'models', modelId);
+  const dest = path.join(dir, 'model.onnx');
 
   console.log(`[fetch:model] downloading ${resolved.url} -> ${dest}`);
   const res = await downloadModel({
@@ -55,6 +60,31 @@ async function main() {
   });
   process.stdout.write('\n');
   console.log(`[fetch:model] done (${res.bytes} bytes)`);
+
+  // Real tokenization needs tokenizer.json; embedders fall back to a coarse
+  // hashing tokenizer when it is absent, so this is best-effort.
+  if (resolved.tokenizerUrl) {
+    const tokDest = path.join(dir, 'tokenizer.json');
+    console.log(`[fetch:model] downloading ${resolved.tokenizerUrl} -> ${tokDest}`);
+    try {
+      const tok = await downloadModel({
+        url: resolved.tokenizerUrl,
+        dest: tokDest,
+        sha256: resolved.tokenizerSha256 || null,
+        expectedBytes: resolved.tokenizerBytes || 0,
+        onProgress: (received, total) => {
+          if (total) process.stdout.write(`\r[fetch:model] tokenizer ${Math.round((received / total) * 100)}%`);
+        },
+      });
+      process.stdout.write('\n');
+      console.log(`[fetch:model] tokenizer done (${tok.bytes} bytes)`);
+    } catch (err) {
+      process.stdout.write('\n');
+      console.warn(`[fetch:model] tokenizer download failed (model still usable): ${err.message}`);
+    }
+  } else {
+    console.log('[fetch:model] no tokenizer URL configured — model will use the fallback tokenizer.');
+  }
 }
 
 main().catch((err) => {

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { parseEdits, validateEdits, applyEdits, previewEdits } from '../../main/codeEditor.js';
+import { parseEdits, validateEdits, applyEdits, applyContentOverride, previewEdits } from '../../main/codeEditor.js';
 
 // The apply pipeline mutates the user's real source files. These tests cover
 // uniqueness enforcement, backups, and the failure modes that must NOT write.
@@ -11,7 +11,7 @@ import { parseEdits, validateEdits, applyEdits, previewEdits } from '../../main/
 let ws;
 
 beforeEach(() => {
-  ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-apply-'));
+  ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-apply-'));
 });
 
 afterEach(() => {
@@ -60,7 +60,7 @@ describe('validateEdits', () => {
   });
 
   it('rejects a file outside the workspace even if it exists', () => {
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-out-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-out-'));
     fs.writeFileSync(path.join(outside, 'x.js'), 'old\n');
     try {
       const edits = parseEdits(path.join(outside, 'x.js') + '\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE');
@@ -72,7 +72,7 @@ describe('validateEdits', () => {
   });
 
   it('rejects a relative traversal that escapes the workspace', () => {
-    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-parent-'));
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-parent-'));
     const inside = path.join(parent, 'ws');
     fs.mkdirSync(inside);
     fs.writeFileSync(path.join(parent, 'secret.js'), 'old\n');
@@ -233,8 +233,8 @@ describe('per-block independence', () => {
 
 describe('match policies (ALL / #N / REGEX)', () => {
   it('REPLACE ALL rewrites every occurrence', () => {
-    const abs = write('a.js', 'Aide up\nAide down\nAide all around\n');
-    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nAide\n=======\nWebChat Libre\n>>>>>>> REPLACE ALL');
+    const abs = write('a.js', 'LibreIDE up\nLibreIDE down\nLibreIDE all around\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nLibreIDE\n=======\nWebChat Libre\n>>>>>>> REPLACE ALL');
     const results = applyEdits(validateEdits(edits, [ws]).edits);
     expect(results[0].ok).toBe(true);
     expect(fs.readFileSync(abs, 'utf8')).toBe(
@@ -287,12 +287,12 @@ describe('match policies (ALL / #N / REGEX)', () => {
   });
 
   it('shows every replacement site in the preview', () => {
-    write('a.js', 'Aide one\nAide two\n');
-    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nAide\n=======\nX\n>>>>>>> REPLACE ALL');
+    write('a.js', 'LibreIDE one\nLibreIDE two\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nLibreIDE\n=======\nX\n>>>>>>> REPLACE ALL');
     const preview = previewEdits(validateEdits(edits, [ws]).edits);
     expect(preview.ok).toBe(true);
-    expect(preview.previews[0].diff).toContain('-Aide one');
-    expect(preview.previews[0].diff).toContain('-Aide two');
+    expect(preview.previews[0].diff).toContain('-LibreIDE one');
+    expect(preview.previews[0].diff).toContain('-LibreIDE two');
     expect(preview.previews[0].diff).toContain('+X one');
   });
 });
@@ -322,5 +322,68 @@ describe('previewEdits', () => {
     const edits = parseEdits('FILE: n.js\n<<<<<<< SEARCH\n=======\nhello\n>>>>>>> REPLACE');
     const preview = previewEdits(validateEdits(edits, [ws]).edits);
     expect(preview.previews[0].diff).toContain('+hello');
+  });
+
+  it('embeds original/updated for a merge view', () => {
+    write('a.js', 'const a = 1;\nconst b = 2;\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nconst a = 1;\n=======\nconst a = 9;\n>>>>>>> REPLACE');
+    const preview = previewEdits(validateEdits(edits, [ws]).edits);
+    expect(preview.previews[0].original).toBe('const a = 1;\nconst b = 2;\n');
+    expect(preview.previews[0].updated).toBe('const a = 9;\nconst b = 2;\n');
+    expect(preview.previews[0].mergeDisabled).toBeUndefined();
+  });
+
+  it('omits the merge payload and flags mergeDisabled for huge files', () => {
+    const big = 'x'.repeat(300 * 1024) + '\nEND\n';
+    write('big.js', big);
+    const edits = parseEdits('FILE: big.js\n<<<<<<< SEARCH\nEND\n=======\nDONE\n>>>>>>> REPLACE');
+    const preview = previewEdits(validateEdits(edits, [ws]).edits);
+    expect(preview.previews[0].ok).toBe(true);
+    expect(preview.previews[0].original).toBeUndefined();
+    expect(preview.previews[0].mergeDisabled).toBe(true);
+    expect(preview.previews[0].diff).toContain('-END');
+  });
+});
+
+describe('backup location', () => {
+  it('routes restore points into .libreide/backups when inside a workspace', () => {
+    const abs = write('src/a.js', 'before\n');
+    const edits = parseEdits('FILE: src/a.js\n<<<<<<< SEARCH\nbefore\n=======\nafter\n>>>>>>> REPLACE');
+    const results = applyEdits(validateEdits(edits, [ws]).edits, [ws]);
+    expect(results[0].ok).toBe(true);
+    expect(results[0].bakPath).toBe(
+      path.join(ws, '.libreide', 'backups', 'src', results[0].bakPath.split(path.sep).pop())
+    );
+    expect(results[0].bakPath).toContain(path.join('.libreide', 'backups'));
+    expect(fs.readFileSync(results[0].bakPath, 'utf8')).toBe('before\n');
+    // The source tree itself stays clean.
+    expect(fs.readdirSync(path.join(ws, 'src')).some((f) => f.includes('.libreIDE-'))).toBe(false);
+  });
+
+  it('falls back to a colocated backup without a workspace list', () => {
+    const abs = write('a.js', 'before\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nbefore\n=======\nafter\n>>>>>>> REPLACE');
+    const results = applyEdits(validateEdits(edits, [ws]).edits);
+    expect(results[0].bakPath.startsWith(`${abs}.libreIDE-`)).toBe(true);
+  });
+});
+
+describe('applyContentOverride', () => {
+  it('writes the supplied document and keeps a backup', () => {
+    const abs = write('a.js', 'one\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\none\n=======\ntwo\n>>>>>>> REPLACE');
+    const validated = validateEdits(edits, [ws]).edits;
+    const res = applyContentOverride(validated[0], 'manually edited\n', [ws]);
+    expect(res.ok).toBe(true);
+    expect(res.edited).toBe(true);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('manually edited\n');
+    expect(fs.readFileSync(res.bakPath, 'utf8')).toBe('one\n');
+  });
+
+  it('refuses an invalid entry without touching disk', () => {
+    const abs = write('a.js', 'one\n');
+    const res = applyContentOverride({ file: 'a.js', absPath: abs, error: 'bad' }, 'x', [ws]);
+    expect(res.ok).toBe(false);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('one\n');
   });
 });

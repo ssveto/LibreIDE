@@ -18,15 +18,15 @@ let sibling;
 let outside;
 
 beforeAll(() => {
-  ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-ws-root-'));
-  // A prefix sibling: /tmp/.../aide-ws-root-XXX-other. Must not be accepted.
+  ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-ws-root-'));
+  // A prefix sibling: /tmp/.../libreide-ws-root-XXX-other. Must not be accepted.
   sibling = `${ws}-other`;
   fs.mkdirSync(sibling, { recursive: true });
   fs.mkdirSync(path.join(ws, 'src', 'deep'), { recursive: true });
   fs.writeFileSync(path.join(ws, 'a.js'), 'export const a = 1;\n');
   fs.writeFileSync(path.join(ws, 'src', 'deep', 'b.js'), 'export const b = 2;\n');
   fs.writeFileSync(path.join(sibling, 'evil.js'), 'nope\n');
-  outside = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-outside-'));
+  outside = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-outside-'));
   fs.writeFileSync(path.join(outside, 'secret.txt'), 'secret\n');
 });
 

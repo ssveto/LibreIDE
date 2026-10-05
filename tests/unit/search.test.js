@@ -7,13 +7,15 @@ import {
   buildDisplayCommand,
   buildExcludeGlobs,
   searchWorkspace,
+  resolveRipgrepPath,
   MAX_RESULTS,
+  _resetRipgrepCache,
 } from '../../main/search.js';
 
 let root;
 
 beforeAll(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-search-'));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-search-'));
   fs.writeFileSync(path.join(root, 'one.js'), 'const needle = 1;\nconst other = 2;\n');
   fs.writeFileSync(path.join(root, 'two.txt'), 'NEEDLE uppercase\n');
   fs.writeFileSync(path.join(root, 'many.txt'),
@@ -103,7 +105,7 @@ describe('searchWorkspace', () => {
   });
 
   it('only searches files left checked in Sources & files', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-search-sel-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-search-sel-'));
     try {
       const srcDir = path.join(dir, 'src');
       const testsDir = path.join(dir, 'tests');
@@ -145,6 +147,69 @@ describe('buildExcludeGlobs', () => {
 
   it('returns nothing without roots', () => {
     expect(buildExcludeGlobs(['/ws/tests'], [])).toEqual([]);
+  });
+});
+
+describe('resolveRipgrepPath', () => {
+  it('prefers the LIBREIDE_RG override', () => {
+    expect(resolveRipgrepPath({
+      env: { LIBREIDE_RG: '/custom/rg' },
+      resourcesPath: '/res',
+      existsSync: () => true,
+    })).toBe('/custom/rg');
+  });
+
+  it('uses a bundled binary under resourcesPath when present', () => {
+    const bundled = path.join('/res', 'rg', 'linux-x64', 'rg');
+    expect(resolveRipgrepPath({
+      env: {},
+      resourcesPath: '/res',
+      existsSync: (p) => p === bundled,
+      platform: 'linux',
+      arch: 'x64',
+    })).toBe(bundled);
+  });
+
+  it('uses rg.exe for the bundled Windows binary', () => {
+    const bundled = path.join('/res', 'rg', 'win32-x64', 'rg.exe');
+    expect(resolveRipgrepPath({
+      env: {},
+      resourcesPath: '/res',
+      existsSync: (p) => p === bundled,
+      platform: 'win32',
+      arch: 'x64',
+    })).toBe(bundled);
+  });
+
+  it('falls back to PATH rg when nothing is bundled', () => {
+    expect(resolveRipgrepPath({ env: {}, resourcesPath: '/res', existsSync: () => false })).toBe('rg');
+    expect(resolveRipgrepPath({ env: {}, resourcesPath: null, existsSync: () => false })).toBe('rg');
+  });
+});
+
+describe('searchWorkspace (bundled ripgrep)', () => {
+  it('runs the binary named by LIBREIDE_RG', async () => {
+    if (process.platform === 'win32') return; // POSIX shim only
+    const shim = path.join(root, 'rg-shim.sh');
+    fs.writeFileSync(shim, '#!/bin/sh\ncase "$1" in --version) echo "ripgrep 15.2.0"; exit 0;; esac\nexit 1\n');
+    fs.chmodSync(shim, 0o755);
+    const prev = process.env.LIBREIDE_RG;
+    process.env.LIBREIDE_RG = shim;
+    _resetRipgrepCache();
+    try {
+      const res = await searchWorkspace({
+        opts: OPTS({ query: 'needle' }),
+        roots: [root],
+        files: indexOf(root),
+      });
+      // The shim reports a version (so rg is "available") but returns no hits,
+      // so the engine is rg and the JS scan is bypassed.
+      expect(res.engine).toBe('rg');
+    } finally {
+      if (prev === undefined) delete process.env.LIBREIDE_RG;
+      else process.env.LIBREIDE_RG = prev;
+      _resetRipgrepCache();
+    }
   });
 });
 

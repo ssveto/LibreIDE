@@ -18,7 +18,7 @@ async function boot(settings, overrides = {}) {
   return app;
 }
 
-const hooks = () => global.__aideTestHooks;
+const hooks = () => global.__libreideTestHooks;
 
 describe('IPC: recent conversations', () => {
   it('starts empty for the active service', async () => {

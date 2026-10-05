@@ -10,7 +10,13 @@ test-results
 resources/models/*/
 !resources/models/README.md
 
+# Bundled ripgrep binaries (fetched via `npm run fetch:rg`).
+resources/rg/*/
+
 AGENTS.md
+
+# Restore points for SEARCH/REPLACE applies (tests and manual edits).
+/.libreide/
 
 test-results
 playwright-report

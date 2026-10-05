@@ -108,3 +108,20 @@ describe('IPC: visibility toggles', () => {
     expect(await app.invoke('set-side-panel-visible', false)).toBe(true);
   });
 });
+
+describe('IPC: watch responses', () => {
+  it('defaults off and persists a toggle', async () => {
+    await boot();
+    expect(await app.invoke('get-watch-responses')).toBe(false);
+    expect(await app.invoke('set-watch-responses', true)).toBe(true);
+    expect(app.readSettings().watchResponses).toBe(true);
+    expect(await app.invoke('get-watch-responses')).toBe(true);
+  });
+
+  it('ignores a completion signal from an unrecognized sender', async () => {
+    await boot();
+    await app.invoke('set-watch-responses', true);
+    await app.send('chat-response-complete', { service: 'deepseek' });
+    expect(app.state.sentChannels.some((e) => e.ch === 'chat-response-detected')).toBe(false);
+  });
+});

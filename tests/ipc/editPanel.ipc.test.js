@@ -235,8 +235,8 @@ describe('IPC: workspace-wide source rename', () => {
     // Populate the workspace before boot so the initial buildIndex() sees the
     // files; the mocked chokidar watcher does not reliably pick up later writes.
     ws = makeWorkspace();
-    write(ws, 'a.js', 'const Aide = 1;\n');
-    write(ws, 'b.js', 'export const Aide = 2;\n');
+    write(ws, 'a.js', 'const LibreIDE = 1;\n');
+    write(ws, 'b.js', 'export const LibreIDE = 2;\n');
     app = await launchMain({
       settings: { workspaces: [ws], activeService: 'deepseek', sidePanelWidth: null },
     });
@@ -246,7 +246,7 @@ describe('IPC: workspace-wide source rename', () => {
       'ACTION: REPLACE ALL IN SOURCES',
       'INCLUDE: a.js, b.js',
       '<<<<<<< SEARCH',
-      'Aide',
+      'LibreIDE',
       '=======',
       'WebChat Libre',
       '>>>>>>> REPLACE ALL',
@@ -256,7 +256,7 @@ describe('IPC: workspace-wide source rename', () => {
     expect(preview.ok).toBe(true);
     expect(preview.valid).toBe(2);
     // Nothing written by the preview.
-    expect(read(ws, 'a.js')).toContain('Aide');
+    expect(read(ws, 'a.js')).toContain('LibreIDE');
 
     const res = await app.invoke('apply-edits-from-text', raw);
     expect(res.ok).toBe(true);
@@ -266,8 +266,8 @@ describe('IPC: workspace-wide source rename', () => {
 
   it('confines the rename to tagged files when Edit mode has a set', async () => {
     ws = makeWorkspace();
-    write(ws, 'a.js', 'Aide\n');
-    write(ws, 'b.js', 'Aide\n');
+    write(ws, 'a.js', 'LibreIDE\n');
+    write(ws, 'b.js', 'LibreIDE\n');
     app = await launchMain({
       settings: { workspaces: [ws], activeService: 'deepseek', sidePanelWidth: null },
     });
@@ -278,7 +278,7 @@ describe('IPC: workspace-wide source rename', () => {
     const raw = [
       'ACTION: REPLACE ALL IN SOURCES',
       '<<<<<<< SEARCH',
-      'Aide',
+      'LibreIDE',
       '=======',
       'X',
       '>>>>>>> REPLACE ALL',
@@ -286,7 +286,23 @@ describe('IPC: workspace-wide source rename', () => {
     const res = await app.invoke('apply-edits-from-text', raw);
     expect(res.ok).toBe(true);
     expect(read(ws, 'a.js')).toBe('X\n');
-    expect(read(ws, 'b.js')).toBe('Aide\n');
+    expect(read(ws, 'b.js')).toBe('LibreIDE\n');
+  });
+});
+
+describe('IPC: format-for-chat', () => {
+  it('redacts secrets and summarizes large payloads', async () => {
+    await boot();
+    const res = await app.invoke('format-for-chat', 'token = abcdef123456');
+    expect(res.ok).toBe(true);
+    expect(res.text).not.toContain('abcdef123456');
+    expect(res.text).toContain('[REDACTED:secret]');
+  });
+
+  it('rejects a non-string payload', async () => {
+    await boot();
+    const res = await app.invoke('format-for-chat', 42);
+    expect(res.ok).toBe(false);
   });
 });
 

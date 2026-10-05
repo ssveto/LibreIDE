@@ -71,6 +71,22 @@ describe('rankLexicalHits', () => {
     });
   });
 
+  it('carries the enclosing-declaration snippet through', () => {
+    const index = buildChunkIndex(CHUNKS);
+    const ranked = rankLexicalHits(
+      [
+        {
+          path: '/ws/a.js',
+          relPath: 'a.js',
+          line: 4,
+          snippet: { startLine: 2, endLine: 8, heuristic: 'brace', language: 'js', imports: '' },
+        },
+      ],
+      index
+    );
+    expect(ranked[0].snippet).toMatchObject({ startLine: 2, endLine: 8, heuristic: 'brace', language: 'js' });
+  });
+
   it('ignores malformed hits and empty input', () => {
     const index = buildChunkIndex(CHUNKS);
     expect(rankLexicalHits([null, {}, { line: 3 }], index)).toEqual([]);

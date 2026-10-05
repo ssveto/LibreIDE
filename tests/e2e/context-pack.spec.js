@@ -38,18 +38,31 @@ test.describe('context pack composer', () => {
     await expect(ctx.window.locator('#packSummary')).toContainText(/included/);
   });
 
-  test('unchecking every candidate empties the preview', async () => {
+  test('a file row opens that file in the code editor', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    await openComposer('needle');
+    const openBtn = ctx.window.locator('#packCandidates .pack-file .pack-open').first();
+    await expect(openBtn).toBeVisible({ timeout: 15000 });
+    await openBtn.click();
+
+    await expect(ctx.window.locator('#packOverlay')).toBeHidden();
+    await expect(ctx.window.locator('#editorPanel')).toBeVisible();
+    await expect(ctx.window.locator('#editorFileName')).toHaveText('alpha.js');
+  });
+
+  test('excluding every candidate empties the payload', async () => {
     ctx = await launchApp();
     await seed();
 
     await openComposer('needle');
 
-    const boxes = ctx.window.locator('#packCandidates input[type="checkbox"]');
-    await expect(boxes.first()).toBeVisible({ timeout: 15000 });
-    const n = await boxes.count();
-    for (let i = 0; i < n; i++) {
-      if (await boxes.nth(i).isChecked()) await boxes.nth(i).uncheck();
-    }
+    const rootCb = ctx.window.locator(
+      '#packCandidates .pack-root > .pack-file-header .pack-file-check'
+    );
+    await expect(rootCb).toBeChecked({ timeout: 15000 });
+    await rootCb.uncheck();
 
     await expect(ctx.window.locator('#packPreview')).toHaveText('');
     await expect(ctx.window.locator('#packPreviewMeta')).toHaveText('');
@@ -60,10 +73,10 @@ test.describe('context pack composer', () => {
     await seed();
 
     await ctx.window.click('#packBtn');
-    await ctx.window.click('.pack-preset[data-bytes="16384"]');
+    await ctx.window.click('#packOverlay .pack-preset[data-bytes="16384"]');
 
     await expect(ctx.window.locator('#packBudgetValue')).toHaveText('16 KB');
-    await expect(ctx.window.locator('.pack-preset[data-bytes="16384"]')).toHaveClass(/active/);
+    await expect(ctx.window.locator('#packOverlay .pack-preset[data-bytes="16384"]')).toHaveClass(/active/);
     await expect.poll(() => ctx.readSettings().contextPackBudget).toBe(16384);
   });
 
@@ -92,6 +105,89 @@ test.describe('context pack composer', () => {
     await ctx.window.keyboard.press('Escape');
     await expect(ctx.window.locator('#packOverlay')).toBeHidden();
   });
+
+  test('renders a readable, collapsible list with the first file expanded', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    await openComposer('needle');
+
+    const sections = ctx.window.locator('#packCandidates .pack-file-sec');
+    await expect(sections.first()).toBeVisible({ timeout: 15000 });
+    expect(await sections.count()).toBeGreaterThan(0);
+
+    // The top-ranked file is expanded; the rest start collapsed.
+    await expect(sections.first()).toHaveClass(/open/);
+    if ((await sections.count()) > 1) {
+      await expect(sections.nth(1)).not.toHaveClass(/open/);
+    }
+
+    // Its body is syntax-highlighted with line numbers.
+    await expect(sections.first().locator('.snippet-line').first()).toBeVisible();
+    await expect(sections.first().locator('.pack-file-path')).toBeVisible();
+    await expect(ctx.window.locator('#packCandidates')).toContainText('alpha.js');
+  });
+
+  test('toggles between the interactive list and the raw payload', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    await openComposer('needle');
+    await expect(ctx.window.locator('#packCandidates .pack-file-sec').first())
+      .toBeVisible({ timeout: 15000 });
+
+    // Raw shows the exact markdown payload and hides the list.
+    await ctx.window.click('#packPreviewModes [data-mode="raw"]');
+    await expect(ctx.window.locator('#packPreview')).toBeVisible();
+    await expect(ctx.window.locator('#packPreview')).toContainText('## Context for:');
+    await expect(ctx.window.locator('#packCandidates')).toBeHidden();
+
+    // Rendered restores the interactive list.
+    await ctx.window.click('#packPreviewModes [data-mode="rendered"]');
+    await expect(ctx.window.locator('#packCandidates .pack-file-sec').first()).toBeVisible();
+    await expect(ctx.window.locator('#packPreview')).toBeHidden();
+  });
+
+  test('the code list dominates the composer while the prompt stays compact', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    await openComposer('needle');
+    await expect(ctx.window.locator('#packCandidates .pack-file-sec').first())
+      .toBeVisible({ timeout: 15000 });
+
+    const list = await ctx.window.locator('#packCandidates').boundingBox();
+    const prompt = await ctx.window.locator('#packPrompt').boundingBox();
+    expect(list.height).toBeGreaterThan(prompt.height * 2);
+  });
+
+  test('excluding a declaration dims it in place instead of removing it', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    await openComposer('needle');
+
+    const row = ctx.window.locator('#packCandidates .pack-candidate').first();
+    await expect(row).toBeVisible({ timeout: 15000 });
+    await row.locator('input[type="checkbox"]').uncheck();
+    await expect(row).toHaveClass(/excluded/);
+    await expect(row).toBeVisible();
+  });
+
+  test('a declaration row opens the editor at its line', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    await openComposer('needle');
+
+    const lineBtn = ctx.window.locator('#packCandidates .pack-candidate .pack-open-line').first();
+    await expect(lineBtn).toBeVisible({ timeout: 15000 });
+    await lineBtn.click();
+
+    await expect(ctx.window.locator('#packOverlay')).toBeHidden();
+    await expect(ctx.window.locator('#editorPanel')).toBeVisible();
+    await expect(ctx.window.locator('#editorFileName')).toHaveText('alpha.js');
+  });
 });
 
 test.describe('context pack composer — phase 3', () => {
@@ -108,7 +204,7 @@ test.describe('context pack composer — phase 3', () => {
   });
 
   test('a new search replaces the pack, then Clear resets', async () => {
-    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-pack-acc-'));
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-acc-'));
     fs.writeFileSync(path.join(ws, 'alpha.js'), 'export function alphaFn() { return 1; }\n');
     fs.mkdirSync(path.join(ws, 'sub'), { recursive: true });
     fs.writeFileSync(path.join(ws, 'sub', 'beta.js'), 'export function betaFn() { return 2; }\n');
@@ -136,7 +232,7 @@ test.describe('context pack composer — phase 3', () => {
   });
 
   test('expands relative imports into the pack', async () => {
-    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-pack-imp-'));
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-imp-'));
     fs.writeFileSync(path.join(ws, 'lib.js'), 'export function helper() {\n  return 1;\n}\n');
     fs.writeFileSync(
       path.join(ws, 'main.js'),
@@ -155,8 +251,128 @@ test.describe('context pack composer — phase 3', () => {
     // lib.js is only reached through the relative import, so its 'imp' badge
     // proves the import closure ran.
     await expect(ctx.window.locator('#packCandidates')).toContainText('lib.js', { timeout: 15000 });
+    // lib.js may be a collapsed section, so assert attachment, not visibility.
     await expect(ctx.window.locator('#packCandidates .pack-kind.kind-import').first())
-      .toBeVisible({ timeout: 15000 });
+      .toBeAttached({ timeout: 15000 });
+  });
+
+  test('groups matches by file and deselects a whole file in one click', async () => {
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-tree-'));
+    fs.writeFileSync(
+      path.join(ws, 'multi.js'),
+      [
+        'export function first() {',
+        '  return needle;',
+        '}',
+        '',
+        'export function second() {',
+        '  return needle;',
+        '}',
+      ].join('\n')
+    );
+
+    ctx = await launchApp({ workspace: ws });
+    await ctx.setOpenDialog([ws]);
+    await ctx.window.evaluate(() => window.api.addWorkspace());
+    await ctx.waitForIndex(1);
+
+    await ctx.window.click('#packBtn');
+    await ctx.window.fill('#packQuery', 'needle');
+    await ctx.window.click('#packBuildBtn');
+
+    const file = ctx.window.locator('#packCandidates .pack-file', { hasText: 'multi.js' }).first();
+    await expect(file).toBeVisible({ timeout: 15000 });
+
+    // Both keyword occurrences live under the one file node.
+    const children = file.locator('.pack-children .pack-candidate');
+    expect(await children.count()).toBeGreaterThanOrEqual(2);
+
+    const fileCb = file.locator('.pack-file-check');
+    const childBoxes = file.locator('.pack-children input[type="checkbox"]');
+    await expect(fileCb).toBeChecked();
+
+    // Deselecting one instance leaves the file checkbox indeterminate.
+    await childBoxes.first().uncheck();
+    expect(await fileCb.evaluate((el) => el.indeterminate)).toBe(true);
+    await childBoxes.first().check();
+    await expect(fileCb).toBeChecked();
+
+    // One click on the file deselects every instance below it.
+    await fileCb.uncheck();
+    await expect(childBoxes.first()).not.toBeChecked();
+    await expect(childBoxes.nth(1)).not.toBeChecked();
+    await expect(file).toHaveClass(/excluded/);
+    await expect(ctx.window.locator('#packPreview')).toHaveText('');
+  });
+
+  test('the master node selects and deselects every result', async () => {
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-all-'));
+    fs.writeFileSync(path.join(ws, 'a.js'), 'export const needle = 1;\n');
+    fs.writeFileSync(path.join(ws, 'b.js'), 'export const needle = 2;\n');
+
+    ctx = await launchApp({ workspace: ws });
+    await ctx.setOpenDialog([ws]);
+    await ctx.window.evaluate(() => window.api.addWorkspace());
+    await ctx.waitForIndex(2);
+
+    await ctx.window.click('#packBtn');
+    await ctx.window.fill('#packQuery', 'needle');
+    await ctx.window.click('#packBuildBtn');
+
+    const rootCb = ctx.window.locator('#packCandidates .pack-root > .pack-file-header .pack-file-check');
+    await expect(rootCb).toBeChecked({ timeout: 15000 });
+
+    // One click on the master node drops every file from the pack.
+    await rootCb.uncheck();
+    await expect(rootCb).not.toBeChecked();
+    await expect(ctx.window.locator('#packCandidates .pack-file').first()).toHaveClass(/excluded/);
+    await expect(ctx.window.locator('#packPreview')).toHaveText('');
+
+    // …and one click brings them all back.
+    await rootCb.check();
+    await expect(ctx.window.locator('#packPreview')).toContainText('needle');
+    const fileBoxes = ctx.window.locator(
+      '#packCandidates .pack-file > .pack-file-header .pack-file-check'
+    );
+    const n = await fileBoxes.count();
+    for (let i = 0; i < n; i++) await expect(fileBoxes.nth(i)).toBeChecked();
+  });
+
+  test('a declaration row opens the editor at its meta line and scrolls', async () => {
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-line-'));
+    const lines = [];
+    for (let i = 1; i <= 59; i++) {
+      lines.push(i === 40 ? 'export const needle = 40;' : `const filler${i} = ${i};`);
+    }
+    fs.writeFileSync(path.join(ws, 'deep.js'), lines.join('\n') + '\n');
+
+    ctx = await launchApp({ workspace: ws });
+    await ctx.setOpenDialog([ws]);
+    await ctx.window.evaluate(() => window.api.addWorkspace());
+    await ctx.waitForIndex(1);
+
+    await ctx.window.click('#packBtn');
+    await ctx.window.fill('#packQuery', 'needle');
+    await ctx.window.click('#packBuildBtn');
+
+    const cand = ctx.window.locator('#packCandidates .pack-candidate').first();
+    await expect(cand).toBeVisible({ timeout: 15000 });
+    const meta = await cand.locator('.pack-cand-meta').innerText();
+    const line = Number((meta.match(/L(\d+)/) || [])[1]);
+    expect(line).toBeGreaterThan(1);
+
+    await cand.locator('.pack-open-line').click();
+
+    await expect(ctx.window.locator('#packOverlay')).toBeHidden();
+    await expect(ctx.window.locator('#editorPanel')).toBeVisible();
+    await expect(ctx.window.locator('#editorFileName')).toHaveText('deep.js');
+    await expect(ctx.window.locator('#editorStatus')).toContainText(`Ln ${line}`);
+
+    // The target line is far enough down that centering must scroll the view.
+    const scrollTop = await ctx.window
+      .locator('#editorPanel .cm-scroller')
+      .evaluate((el) => el.scrollTop);
+    expect(scrollTop).toBeGreaterThan(0);
   });
 });
 
@@ -196,7 +412,7 @@ test.describe('context pack — phase 4/5', () => {
   });
 
   test('whole-file escalation includes the rest of the file', async () => {
-    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-pack-whole-'));
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-whole-'));
     fs.writeFileSync(
       path.join(ws, 'alpha.js'),
       [

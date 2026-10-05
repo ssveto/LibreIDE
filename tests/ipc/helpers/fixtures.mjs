@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // Real temp workspace used across IPC tests.
-export function makeWorkspace(prefix = 'aide-ws-') {
+export function makeWorkspace(prefix = 'libreide-ws-') {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   return ws;
 }

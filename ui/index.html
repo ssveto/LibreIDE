@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Aide</title>
+  <title>LibreIDE</title>
   <link rel="stylesheet" href="style.css" />
   <meta http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';">
@@ -12,39 +12,43 @@
   <div id="toolbar">
     <div class="brand">
       <span class="logo">◆</span>
-      <span class="brand-name">Aide</span>
+      <span class="brand-name">LibreIDE</span>
     </div>
 
-    <div class="service-switcher" id="serviceSwitcher">
-      <button id="btnDeepseek" class="service-btn">DeepSeek</button>
-      <button id="btnGemini" class="service-btn">Gemini</button>
-      <button id="btnGlm" class="service-btn">GLM</button>
-      <button id="btnKimi" class="service-btn">Kimi</button>
-      <button id="btnClaude" class="service-btn">Claude</button>
-      <button id="btnChatgpt" class="service-btn">ChatGPT</button>
-      <button id="btnQwen" class="service-btn">Qwen</button>
-      <button id="btnMistral" class="service-btn">Mistral</button>
-      <button id="btnMinimax" class="service-btn">MiniMax</button>
-    </div>
+    <button id="homeBtn" class="home-btn" title="Home" aria-label="Home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 10.5 12 3l9 7.5"></path>
+        <path d="M5 9.5V21h14V9.5"></path>
+      </svg>
+      <span class="home-btn-label">Home</span>
+    </button>
 
-    <select id="serviceSelect" class="toolbar-select hidden" aria-label="AI service"></select>
+    <select id="serviceSelect" class="toolbar-select" aria-label="AI service"></select>
 
-    <!-- New chat + the active service's recent conversations, centered. -->
-    <div id="quickBar">
-      <button id="newChatBtn" class="quick-btn quick-new" title="New chat" aria-label="New chat">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="12" y1="5" x2="12" y2="19"></line>
-          <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-      </button>
-      <button id="recentBtn0" class="quick-btn quick-recent hidden" type="button"></button>
-      <button id="recentBtn1" class="quick-btn quick-recent hidden" type="button"></button>
-      <button id="recentBtn2" class="quick-btn quick-recent hidden" type="button"></button>
-      <select id="recentSelect" class="toolbar-select hidden" aria-label="Recent chats"></select>
-    </div>
+    <button id="newTabBtn" class="icon-btn tab-new-btn" title="Open a new tab for the selected service" aria-label="New tab">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="12" y1="5" x2="12" y2="19"></line>
+        <line x1="5" y1="12" x2="19" y2="12"></line>
+      </svg>
+    </button>
+
+    <div id="tabStrip" class="tab-strip" role="tablist" aria-label="Open tabs"></div>
 
     <div class="spacer"></div>
+
+    <div class="tab-history-wrap">
+      <button id="tabHistoryBtn" class="icon-btn" title="Reopen a recent tab" aria-label="Reopen a recent tab">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+          <path d="M3 3v5h5"></path>
+          <path d="M12 7v5l3 2"></path>
+        </svg>
+      </button>
+      <div id="tabHistoryMenu" class="tab-history-menu hidden"></div>
+    </div>
 
     <button id="searchBtn" class="icon-btn" title="Search files (Ctrl+Shift+F)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -76,6 +80,15 @@
            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polyline points="16 18 22 12 16 6"></polyline>
         <polyline points="8 6 2 12 8 18"></polyline>
+      </svg>
+    </button>
+
+    <button id="terminalBtn" class="icon-btn" title="Terminal" aria-label="Terminal">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+        <polyline points="7 9 10 12 7 15"></polyline>
+        <line x1="12" y1="15" x2="16" y2="15"></line>
       </svg>
     </button>
 
@@ -143,6 +156,7 @@
         </svg>
       </button>
       <button id="editorSaveBtn" class="primary-btn small" disabled>Save</button>
+      <button id="editorPopoutBtn" class="editor-arrow-btn" title="Pop out editor into a separate window">&lt;=</button>
       <button id="closeEditorBtn" class="icon-btn" title="Close">✕</button>
     </div>
     <div id="editor-container" class="editor-container"></div>
@@ -202,6 +216,10 @@
         <p class="edit-card-desc">
           Paste the model's reply (FILE: + SEARCH/REPLACE), preview it, then apply.
         </p>
+        <label class="edit-watch-toggle" title="Notify when a reply finishes; nothing is applied until you pull and review it.">
+          <input type="checkbox" id="editWatchResponses" />
+          Auto-detect finished replies
+        </label>
         <textarea id="editOutputText" class="edit-textarea"
                   spellcheck="false" placeholder="Paste the model's response…"></textarea>
         <div id="editPreviewWrap" class="edit-preview-wrap hidden">
@@ -209,6 +227,8 @@
             <span id="editPreviewSummary" class="edit-preview-summary"></span>
             <button id="editPreviewCancelBtn" class="ghost-btn small">Cancel</button>
           </div>
+          <div id="editPreviewNotice" class="edit-preview-notice hidden"></div>
+          <div id="editPreviewMerge" class="edit-preview-merge hidden"></div>
           <pre id="editPreviewDiff" class="edit-preview-diff"></pre>
         </div>
         <div id="editResultStatus" class="edit-result-status"></div>
@@ -223,21 +243,27 @@
     </div>
   </div>
 
-  <!-- Context pack composer (floating two-card modal) -->
+  <!-- Context pack composer (single-card modal: selection + preview in one) -->
   <div id="packOverlay" class="hidden">
-    <div id="packWorkspace" class="edit-workspace">
-      <!-- Left card: composer -->
+    <div id="packWorkspace" class="edit-workspace pack-workspace">
       <div class="edit-card">
         <div class="edit-card-header">
-          <h2>Context pack</h2>
-          <div class="pack-header-actions">
-            <button id="packClearBtn" class="ghost-btn small">Clear</button>
-            <button id="packBuildBtn" class="primary-btn small">Search</button>
+          <div class="pack-head-text">
+            <span class="pack-head-title">Build context</span>
+            <span class="pack-head-sub">Search your indexed code, then include the declarations worth sending. Each search replaces the pack.</span>
+          </div>
+          <div class="edit-card-header-right">
+            <div id="packPreviewModes" class="preview-modes" role="group" aria-label="Preview mode">
+              <button type="button" class="preview-mode-btn active" data-mode="rendered">Rendered</button>
+              <button type="button" class="preview-mode-btn" data-mode="raw">Raw</button>
+            </div>
+            <span id="packPreviewMeta" class="search-engine"></span>
+            <div class="pack-header-actions">
+              <button id="packClearBtn" class="ghost-btn small">Clear</button>
+              <button id="packBuildBtn" class="primary-btn small">Search</button>
+            </div>
           </div>
         </div>
-        <p class="edit-card-desc">
-          Search, then include the declarations worth sending. Each search replaces the pack.
-        </p>
         <input
           id="packQuery"
           class="pack-query"
@@ -282,15 +308,8 @@
         </div>
         <div class="pack-meter"><div id="packMeterFill" class="pack-meter-fill"></div></div>
         <div id="packSummary" class="pack-summary"></div>
-        <ul id="packCandidates" class="pack-candidates"></ul>
-      </div>
-
-      <!-- Right card: preview -->
-      <div class="edit-card">
-        <div class="edit-card-header">
-          <h2>Preview</h2>
-          <span id="packPreviewMeta" class="search-engine"></span>
-        </div>
+        <ul id="packCandidates" class="pack-candidates pack-list"></ul>
+        <pre id="packPreview" class="pack-preview raw hidden" aria-label="Context pack preview"></pre>
         <div class="prompt-library">
           <select id="packPromptSelect" class="prompt-select" aria-label="Saved context-pack prompts">
             <option value="">Saved prompts…</option>
@@ -313,7 +332,6 @@
           spellcheck="false"
           placeholder="Instruction / question (optional)…"
         ></textarea>
-        <pre id="packPreview" class="pack-preview" aria-label="Context pack preview"></pre>
         <div id="packStatus" class="edit-result-status"></div>
         <div class="edit-card-actions">
           <button id="packCopyBtn" class="ghost-btn">Copy</button>
@@ -324,6 +342,68 @@
       </div>
 
       <button id="closePackOverlayBtn" class="icon-btn edit-close" title="Close">✕</button>
+    </div>
+  </div>
+
+  <!-- Home / new-tab composer -->
+  <div id="homePage" class="home-page hidden">
+    <div class="home-inner">
+      <h1 class="home-title">LibreIDE</h1>
+      <p class="home-subtitle">
+        Add context, write a prompt, then pick a model or let LibreIDE route it for you.
+      </p>
+
+      <section class="home-pack">
+        <div class="home-pack-row">
+          <input id="homePackQuery" class="pack-query" type="text"
+                 placeholder="Search code to include as context (optional)…"
+                 spellcheck="false" autocomplete="off" />
+          <button id="homePackSearchBtn" class="ghost-btn small" type="button">Search</button>
+        </div>
+        <div class="pack-expand">
+          <label class="opt"><input type="checkbox" id="homePackRefs" checked /> References</label>
+          <label class="opt"><input type="checkbox" id="homePackImports" checked /> Imports</label>
+          <label class="opt" title="Also search by meaning using the local embedding index"><input type="checkbox" id="homePackSemantic" /> Semantic</label>
+          <label class="opt" title="Clean up and add guardrails to the prompt before sending"><input type="checkbox" id="homePackRefine" checked /> Refine</label>
+          <span class="home-budget">
+            <span class="pack-budget-label">Budget</span>
+            <span class="pack-presets">
+              <button type="button" class="pack-preset" data-bytes="16384">16K</button>
+              <button type="button" class="pack-preset" data-bytes="32768">32K</button>
+              <button type="button" class="pack-preset" data-bytes="65536">64K</button>
+            </span>
+            <input id="homeBudgetSlider" class="pack-slider" type="range"
+                   min="4" max="512" step="4" value="32" />
+            <span id="homeBudgetValue" class="pack-budget-value">32 KB</span>
+          </span>
+        </div>
+        <div class="home-pack-list-head">
+          <span class="home-pack-col-title">Context</span>
+          <span id="homePackSummary" class="pack-summary"></span>
+          <div id="homePackPreviewModes" class="preview-modes" role="group" aria-label="Context preview mode">
+            <button type="button" class="preview-mode-btn active" data-mode="rendered">Rendered</button>
+            <button type="button" class="preview-mode-btn" data-mode="raw">Raw</button>
+          </div>
+        </div>
+        <div class="pack-meter home-pack-meter"><div id="homeMeterFill" class="pack-meter-fill"></div></div>
+        <ul id="homePackCandidates" class="pack-candidates home-pack-candidates"></ul>
+        <pre id="homePackPreview" class="pack-preview home-pack-preview raw hidden" aria-label="Context preview"></pre>
+      </section>
+
+      <div class="home-prompt-wrap">
+        <textarea id="homePrompt" class="home-prompt" rows="3"
+                  placeholder="Ask anything… (Ctrl/Cmd+Enter to send)" spellcheck="false"></textarea>
+        <button id="homeSubmitBtn" class="primary-btn home-send-btn" type="button"
+                title="Send (Ctrl/Cmd+Enter)">Send →</button>
+      </div>
+
+      <div class="home-controls">
+        <label class="home-control-label" for="homeModel">Model</label>
+        <select id="homeModel" class="toolbar-select home-model" aria-label="Model"></select>
+        <span id="homeRouteReason" class="home-route-reason"></span>
+        <span id="homeStatus" class="home-status"></span>
+        <select id="homePromptSelect" class="prompt-select home-prompt-select" aria-label="Prompt presets"></select>
+      </div>
     </div>
   </div>
 

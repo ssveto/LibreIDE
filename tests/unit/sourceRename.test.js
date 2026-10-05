@@ -10,7 +10,7 @@ import { expandSourceRename, globToRegExp, isExcluded } from '../../main/sourceR
 let root;
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-rename-'));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-rename-'));
 });
 
 afterEach(() => {
@@ -49,20 +49,21 @@ describe('isExcluded', () => {
     expect(isExcluded('node_modules/x.js')).toBe(true);
     expect(isExcluded('tests/unit/a.test.js')).toBe(true);
     expect(isExcluded('.git/config')).toBe(true);
-    expect(isExcluded('app.js.Aide-1700000000000.bak')).toBe(true);
+    expect(isExcluded('.libreide/backups/app.js.libreIDE-1700000000000.bak')).toBe(true);
+    expect(isExcluded('app.js.libreIDE-1700000000000.bak')).toBe(true);
     expect(isExcluded('src/app.js')).toBe(false);
   });
 });
 
 describe('expandSourceRename', () => {
   it('expands across every indexed file, honoring INCLUDE globs', () => {
-    write('a.js', 'const Aide = 1;\n');
-    write('ui/index.html', '<title>Aide</title>\n<span>Aide</span>\n');
-    write('notes.md', 'Aide\n');
+    write('a.js', 'const LibreIDE = 1;\n');
+    write('ui/index.html', '<title>LibreIDE</title>\n<span>LibreIDE</span>\n');
+    write('notes.md', 'LibreIDE\n');
     const files = indexOf(['a.js', 'ui/index.html', 'notes.md']);
 
     const res = expandSourceRename(
-      { action: 'replace-in-sources', oldText: 'Aide', newText: 'WebChat Libre', include: ['ui/*.html', 'a.js'] },
+      { action: 'replace-in-sources', oldText: 'LibreIDE', newText: 'WebChat Libre', include: ['ui/*.html', 'a.js'] },
       { files }
     );
 
@@ -77,20 +78,20 @@ describe('expandSourceRename', () => {
   it('omits files with no match', () => {
     write('a.js', 'no hits here\n');
     const res = expandSourceRename(
-      { action: 'replace-in-sources', oldText: 'Aide', newText: 'X', include: [] },
+      { action: 'replace-in-sources', oldText: 'LibreIDE', newText: 'X', include: [] },
       { files: indexOf(['a.js']) }
     );
     expect(res.error).toMatch(/No files matched/);
   });
 
   it('confines to onlyPaths when an edit-tagged set is supplied', () => {
-    write('a.js', 'Aide\n');
-    write('b.js', 'Aide\n');
+    write('a.js', 'LibreIDE\n');
+    write('b.js', 'LibreIDE\n');
     const files = indexOf(['a.js', 'b.js']);
     const onlyPaths = [path.join(root, 'a.js')];
 
     const res = expandSourceRename(
-      { action: 'replace-in-sources', oldText: 'Aide', newText: 'X', include: [] },
+      { action: 'replace-in-sources', oldText: 'LibreIDE', newText: 'X', include: [] },
       { files, onlyPaths }
     );
     expect(res.edits).toHaveLength(1);
@@ -98,10 +99,10 @@ describe('expandSourceRename', () => {
   });
 
   it('skips excluded files even without an INCLUDE list', () => {
-    write('tests/unit/a.js', 'Aide\n');
-    write('src/app.js', 'Aide\n');
+    write('tests/unit/a.js', 'LibreIDE\n');
+    write('src/app.js', 'LibreIDE\n');
     const res = expandSourceRename(
-      { action: 'replace-in-sources', oldText: 'Aide', newText: 'X', include: [] },
+      { action: 'replace-in-sources', oldText: 'LibreIDE', newText: 'X', include: [] },
       { files: indexOf(['tests/unit/a.js', 'src/app.js']) }
     );
     expect(res.edits.map((e) => e.file)).toEqual([path.join(root, 'src', 'app.js')]);

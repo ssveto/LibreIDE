@@ -27,6 +27,14 @@ describe('IPC: list-prompts', () => {
     const pack = await app.invoke('list-prompts', 'pack');
     expect(pack.prompts.some((p) => p.id === 'pack-explain' && p.builtin)).toBe(true);
     expect(pack.prompts.every((p) => p.scope === 'pack')).toBe(true);
+
+    const general = await app.invoke('list-prompts', 'general');
+    expect(general.ok).toBe(true);
+    expect(general.prompts.some((p) => p.id === 'general-explain' && p.builtin)).toBe(true);
+    expect(general.prompts.every((p) => p.scope === 'general')).toBe(true);
+    // General prompts are context-free; they never leak into the edit/pack lists.
+    expect(edit.prompts.some((p) => p.scope === 'general')).toBe(false);
+    expect(pack.prompts.some((p) => p.scope === 'general')).toBe(false);
   });
 });
 
@@ -44,6 +52,20 @@ describe('IPC: save-prompt', () => {
     expect(res.prompt.scope).toBe('edit');
 
     const list = await app.invoke('list-prompts', 'edit');
+    expect(list.prompts.some((p) => p.id === res.prompt.id)).toBe(true);
+  });
+
+  it('creates a general-scope prompt', async () => {
+    await boot();
+    const res = await app.invoke('save-prompt', {
+      scope: 'general',
+      name: 'Explain my way',
+      text: 'explain it',
+    });
+    expect(res.ok).toBe(true);
+    expect(res.prompt.scope).toBe('general');
+
+    const list = await app.invoke('list-prompts', 'general');
     expect(list.prompts.some((p) => p.id === res.prompt.id)).toBe(true);
   });
 

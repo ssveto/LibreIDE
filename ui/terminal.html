@@ -2,30 +2,29 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Aide Terminal</title>
+  <title>LibreIDE Terminal</title>
   <link rel="stylesheet" href="terminal.css" />
   <meta http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';">
 </head>
 <body class="collapsed">
-  <!-- Collapsed: floating launcher button. -->
-  <button id="fab" class="fab" type="button" title="Open terminal" aria-label="Open terminal">
-    <span class="fab-glyph">&gt;_</span>
-  </button>
+  <!-- Top bar: collapsed it is just the "terminal" pill; expanded it also holds
+       the cwd/status and Clear/Stop controls, with the "terminal ▾" toggle. -->
+  <header class="term-bar">
+    <span id="cwd" class="term-cwd" title="Working directory"></span>
+    <span id="status" class="term-status"></span>
+    <span class="term-spacer"></span>
+    <button id="clearBtn" class="term-icon-btn" type="button" title="Clear output">Clear</button>
+    <button id="killBtn" class="term-icon-btn hidden" type="button" title="Stop running command (Ctrl+C)">Stop</button>
+    <button id="fab" class="term-toggle" type="button" title="Open terminal" aria-label="Open terminal">
+      <span class="term-toggle-label">terminal</span>
+      <span class="term-toggle-caret" aria-hidden="true">▾</span>
+    </button>
+  </header>
 
-  <!-- Expanded: command-runner panel. -->
+  <!-- Expanded: command output + input. -->
   <section id="panel" class="panel">
     <div id="resizer" class="resizer" title="Drag to resize"></div>
-
-    <header class="term-header">
-      <span class="term-title">Terminal</span>
-      <span id="cwd" class="term-cwd" title="Working directory"></span>
-      <span id="status" class="term-status"></span>
-      <span class="term-spacer"></span>
-      <button id="clearBtn" class="term-icon-btn" type="button" title="Clear output">Clear</button>
-      <button id="killBtn" class="term-icon-btn hidden" type="button" title="Stop running command (Ctrl+C)">Stop</button>
-      <button id="collapseBtn" class="term-icon-btn" type="button" title="Collapse terminal">▾</button>
-    </header>
 
     <div id="output" class="term-output" role="log" aria-live="polite"></div>
 

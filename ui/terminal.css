@@ -24,45 +24,93 @@ html, body {
 
 .hidden { display: none !important; }
 
-/* ---------- Collapsed launcher ---------- */
+/* ---------- Top bar / toggle ---------- */
 
-body.collapsed .panel { display: none; }
-
-body.collapsed .fab {
+.term-bar {
   display: flex;
-  position: fixed;
-  inset: 0;
-  width: 48px;
-  height: 48px;
-  border: 1px solid var(--term-border);
-  border-radius: 50%;
-  background: var(--term-header);
-  color: var(--term-accent);
   align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  padding: 0;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  background: var(--term-header);
+  border-bottom: 1px solid var(--term-border);
 }
 
-body.collapsed .fab:hover {
+body.collapsed .term-bar {
+  height: 100%;
+  padding: 0;
+  gap: 0;
+  border-bottom: none;
+}
+
+body:not(.collapsed) .term-bar {
+  height: 40px; /* keep in step with TERMINAL_BAR_HEIGHT in main/layout.js */
+}
+
+/* Collapsed shows only the "terminal" pill. */
+body.collapsed .term-cwd,
+body.collapsed .term-status,
+body.collapsed .term-spacer,
+body.collapsed .term-icon-btn {
+  display: none !important;
+}
+
+.term-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--term-border);
+  border-radius: 8px;
+  background: var(--term-header);
+  color: var(--term-accent);
+  font-family: var(--term-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+body.collapsed .term-toggle {
+  width: 100%;
+  height: 100%;
+}
+
+body:not(.collapsed) .term-toggle {
+  height: 28px;
+  margin-left: 4px;
+}
+
+.term-toggle:hover {
   background: #2c2c30;
   border-color: var(--term-accent);
 }
 
-.fab-glyph {
-  font-family: var(--term-mono);
-  font-size: 15px;
-  font-weight: 700;
+.term-toggle-caret {
+  display: none;
+  font-size: 11px;
+  line-height: 1;
 }
+
+body:not(.collapsed) .term-toggle-caret { display: inline; }
 
 /* ---------- Expanded panel ---------- */
 
-body:not(.collapsed) .fab { display: none; }
+body.collapsed .panel { display: none; }
 
-body:not(.collapsed) .panel {
+body:not(.collapsed) {
   display: flex;
   flex-direction: column;
-  height: 100%;
+}
+
+body:not(.collapsed) .panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--term-bg);
 }
 
 .resizer {
@@ -76,21 +124,6 @@ body:not(.collapsed) .panel {
 }
 
 .resizer:hover { background: rgba(76, 154, 255, 0.35); }
-
-.term-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px 8px 12px;
-  background: var(--term-header);
-  border-bottom: 1px solid var(--term-border);
-  flex: 0 0 auto;
-}
-
-.term-title {
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
 
 .term-cwd {
   color: var(--term-dim);

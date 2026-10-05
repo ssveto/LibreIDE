@@ -2,17 +2,11 @@
   const api = window.api;
 
   // ---------- Refs ----------
-  const serviceButtons = {
-    deepseek: document.getElementById('btnDeepseek'),
-    gemini: document.getElementById('btnGemini'),
-    glm: document.getElementById('btnGlm'),
-    kimi: document.getElementById('btnKimi'),
-    claude: document.getElementById('btnClaude'),
-    chatgpt: document.getElementById('btnChatgpt'),
-    qwen: document.getElementById('btnQwen'),
-    mistral: document.getElementById('btnMistral'),
-    minimax: document.getElementById('btnMinimax'),
-  };
+  const homeBtn = document.getElementById('homeBtn');
+  const newTabBtn = document.getElementById('newTabBtn');
+  const tabStrip = document.getElementById('tabStrip');
+  const tabHistoryBtn = document.getElementById('tabHistoryBtn');
+  const tabHistoryMenu = document.getElementById('tabHistoryMenu');
   const sourcesBtn = document.getElementById('sourcesBtn');
   const sourcesPanel = document.getElementById('sourcesPanel');
   const closeSourcesBtn = document.getElementById('closeSourcesBtn');
@@ -25,14 +19,38 @@
   const pinnedList = document.getElementById('pinnedList');
   const indexCount = document.getElementById('indexCount');
 
-  // ---------- Quick bar refs ----------
-  const newChatBtn = document.getElementById('newChatBtn');
-  const recentButtons = [
-    document.getElementById('recentBtn0'),
-    document.getElementById('recentBtn1'),
-    document.getElementById('recentBtn2'),
-  ];
-  let recentItems = [];
+  // ---------- Tab strip / Home state ----------
+  let tabsState = [];
+  let tabHistoryItems = [];
+  let activeTabId = null;
+  let activeTabKind = null;
+  let homeVisible = false;
+
+  // ---------- Home page refs ----------
+  const homePage = document.getElementById('homePage');
+  const homePackQuery = document.getElementById('homePackQuery');
+  const homePackSearchBtn = document.getElementById('homePackSearchBtn');
+  const homePackSummary = document.getElementById('homePackSummary');
+  const homePackCandidates = document.getElementById('homePackCandidates');
+  const homePackPreview = document.getElementById('homePackPreview');
+  const homePackPreviewModes = document.getElementById('homePackPreviewModes');
+  const homePackRefs = document.getElementById('homePackRefs');
+  const homePackImports = document.getElementById('homePackImports');
+  const homePackSemantic = document.getElementById('homePackSemantic');
+  const homePackRefine = document.getElementById('homePackRefine');
+  const homeBudgetSlider = document.getElementById('homeBudgetSlider');
+  const homeBudgetValue = document.getElementById('homeBudgetValue');
+  const homeMeterFill = document.getElementById('homeMeterFill');
+  const homePrompt = document.getElementById('homePrompt');
+  const homeModel = document.getElementById('homeModel');
+  const homeRouteReason = document.getElementById('homeRouteReason');
+  const homePromptSelect = document.getElementById('homePromptSelect');
+  const homeStatus = document.getElementById('homeStatus');
+  const homeSubmitBtn = document.getElementById('homeSubmitBtn');
+  let homePackItemsById = new Map();
+  let homePackIncluded = new Set();
+  let homePackText = '';
+  let homePackViewMode = 'rendered';   // 'rendered' | 'raw'
 
   // ---------- Sources tree / indexed files state ----------
   const indexFileList = document.getElementById('indexFileList');
@@ -46,6 +64,7 @@
   const editOverlay       = document.getElementById('editOverlay');
   const closeEditOverlayBtn = document.getElementById('closeEditOverlayBtn');
   const editModeToggle    = document.getElementById('editModeToggle');
+  const editWatchResponses = document.getElementById('editWatchResponses');
   const editPromptText    = document.getElementById('editPromptText');
   const editPromptSelect  = document.getElementById('editPromptSelect');
   const editPromptUpdateBtn = document.getElementById('editPromptUpdateBtn');
@@ -71,23 +90,31 @@
   const editPreviewWrap   = document.getElementById('editPreviewWrap');
   const editPreviewSummary = document.getElementById('editPreviewSummary');
   const editPreviewDiff   = document.getElementById('editPreviewDiff');
+  const editPreviewMerge  = document.getElementById('editPreviewMerge');
+  const editPreviewNotice = document.getElementById('editPreviewNotice');
   const editPreviewCancelBtn = document.getElementById('editPreviewCancelBtn');
   let editOverlayOpen = false;
   let editPreviewValid = false;
+  // Live CodeMirror merge views + their preview entries, plus the overrides to
+  // send when the reviewer hand-edits a proposed document.
+  let editMergeViews = [];
 
   // ---------- Code editor refs ----------
   const editorBtn      = document.getElementById('editorBtn');
+  const terminalBtn    = document.getElementById('terminalBtn');
   const editorPanel    = document.getElementById('editorPanel');
   const editorFileName = document.getElementById('editorFileName');
   const editorDirty    = document.getElementById('editorDirty');
   const editorSaveBtn  = document.getElementById('editorSaveBtn');
   const editorSearchBtn = document.getElementById('editorSearchBtn');
+  const editorPopoutBtn = document.getElementById('editorPopoutBtn');
   const closeEditorBtn = document.getElementById('closeEditorBtn');
   const editorStatus   = document.getElementById('editorStatus');
   const editorContainer = document.getElementById('editor-container');
   let editorView = null;
   let editorPath = null;
   let editorDirtyFlag = false;
+  let editorDetached = false;
 
   // ---------- Side panel (Search / Editor) ----------
   const SIDE_PANEL_MIN = 280;
@@ -129,6 +156,7 @@
   const packCandidates      = document.getElementById('packCandidates');
   const packPrompt          = document.getElementById('packPrompt');
   const packPreview         = document.getElementById('packPreview');
+  const packPreviewModes    = document.getElementById('packPreviewModes');
   const packPreviewMeta     = document.getElementById('packPreviewMeta');
   const packStatus          = document.getElementById('packStatus');
   const packCopyBtn         = document.getElementById('packCopyBtn');
@@ -147,17 +175,16 @@
   const packPromptHint      = document.getElementById('packPromptHint');
   const searchPackBtn       = document.getElementById('searchPackBtn');
   let packOverlayOpen = false;
+  let packRawText = '';                // exact payload Copy/Insert/Send use
+  let packViewMode = 'rendered';       // 'rendered' | 'raw'
 
-  // ---------- Service Switching & Active Button State ----------
+  // ---------- Service dropdown + browser-style tab strip ----------
 
-  const serviceSwitcher = document.getElementById('serviceSwitcher');
   const serviceSelect = document.getElementById('serviceSelect');
-  const recentSelect = document.getElementById('recentSelect');
   const serviceOrder = [
     'deepseek', 'gemini', 'glm', 'kimi', 'claude', 'chatgpt',
     'qwen', 'mistral', 'minimax',
   ];
-  const NARROW_BREAKPOINT = 980;
   const SERVICE_LABELS = {
     deepseek: 'DeepSeek',
     gemini: 'Gemini',
@@ -170,98 +197,153 @@
     minimax: 'MiniMax',
   };
 
-  async function refreshServiceButtons() {
-    const activeService = await api.getActiveServiceSetting();
-    for (const [service, btn] of Object.entries(serviceButtons)) {
-      if (btn) btn.classList.toggle('active', activeService === service);
-    }
-    if (serviceSelect && serviceSelect.value !== activeService) {
-      serviceSelect.value = activeService;
-    }
-  }
-
-  // Too narrow for the button rows: swap both clusters for native dropdowns.
-  function applyResponsiveToolbar() {
-    const narrow = window.innerWidth <= NARROW_BREAKPOINT;
-    const toolbar = document.getElementById('toolbar');
-    if (toolbar) toolbar.classList.toggle('toolbar-narrow', narrow);
-    if (serviceSelect) serviceSelect.classList.toggle('hidden', !narrow);
-    if (recentSelect) {
-      recentSelect.classList.toggle('hidden', !narrow || recentItems.length === 0);
-    }
-  }
-
-  let resizeRaf = 0;
-  window.addEventListener('resize', () => {
-    if (resizeRaf) return;
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      applyResponsiveToolbar();
-    });
-  });
-
-  function renderRecentButtons(items) {
-    recentItems = Array.isArray(items) ? items : [];
-    recentButtons.forEach((btn, i) => {
-      if (!btn) return;
-      const item = recentItems[i];
-      if (!item) {
-        btn.classList.add('hidden');
-        btn.textContent = '';
-        btn.title = '';
-        return;
-      }
-      btn.classList.remove('hidden');
-      const full = item.label || item.id || item.url;
-      btn.textContent = shortenLabel(full, 3);
-      btn.title = full;
-    });
-    renderRecentSelect();
-    applyResponsiveToolbar();
-  }
-
-  // Mirror the (up to three) recents into the narrow-mode dropdown.
-  function renderRecentSelect() {
-    if (!recentSelect) return;
-    recentSelect.replaceChildren();
-    for (const item of recentItems.slice(0, 3)) {
-      const opt = document.createElement('option');
-      const full = item.label || item.id || item.url;
-      opt.value = item.url;
-      opt.textContent = shortenLabel(full, 3);
-      opt.title = full;
-      recentSelect.appendChild(opt);
-    }
-    recentSelect.selectedIndex = -1;
-  }
-
-  function shortenLabel(text, maxWords) {
-    const words = String(text || '').trim().split(/\s+/);
-    if (words.length <= maxWords) return text;
-    return words.slice(0, maxWords).join(' ') + '…';
-  }
-
-  async function refreshRecentButtons() {
-    let items = [];
+  async function refreshTabs() {
     try {
-      const activeService = await api.getActiveServiceSetting();
-      items = await api.getRecentConversations(activeService);
-    } catch {}
-    renderRecentButtons(items);
+      const res = await api.listTabs();
+      tabsState = (res && res.tabs) || [];
+    } catch {
+      tabsState = [];
+    }
+    renderTabStrip();
+    syncHomeVisibility();
   }
 
-  for (const [service, btn] of Object.entries(serviceButtons)) {
-    if (!btn) continue;
-    btn.addEventListener('click', async () => {
-      const res = await api.switchService(service);
-      if (res && res.success) {
-        await refreshServiceButtons();
-        await refreshRecentButtons();
-      }
-    });
+  function shortTabLabel(text, max = 22) {
+    const s = String(text || '').trim();
+    return s.length <= max ? s : s.slice(0, max - 1) + '…';
   }
 
-  // Populate the narrow-mode service dropdown from the button row.
+  function renderTabStrip() {
+    if (!tabStrip) return;
+    tabStrip.replaceChildren();
+    for (const tab of tabsState) {
+      const el = document.createElement('div');
+      el.className = 'tab' + (tab.active ? ' active' : '');
+      el.dataset.tabId = tab.id;
+
+      const dot = document.createElement('span');
+      dot.className = 'tab-dot tab-dot-' + (tab.kind === 'home' ? 'home' : (tab.service || 'chat'));
+      dot.setAttribute('aria-hidden', 'true');
+
+      const label = document.createElement('span');
+      label.className = 'tab-label';
+      const full = tab.title || (tab.kind === 'home' ? 'Home' : SERVICE_LABELS[tab.service] || tab.service || 'Chat');
+      label.textContent = shortTabLabel(full);
+      label.title = full;
+
+      const close = document.createElement('button');
+      close.className = 'tab-close';
+      close.type = 'button';
+      close.title = 'Close tab';
+      close.textContent = '×';
+      close.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await api.closeTab(tab.id);
+        await refreshTabs();
+      });
+
+      el.addEventListener('click', async () => {
+        if (tab.active) return;
+        await api.activateTab(tab.id);
+        await refreshTabs();
+      });
+
+      el.appendChild(dot);
+      el.appendChild(label);
+      el.appendChild(close);
+      tabStrip.appendChild(el);
+    }
+    const active = tabStrip.querySelector('.tab.active');
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function renderTabHistoryMenu() {
+    if (!tabHistoryMenu) return;
+    tabHistoryMenu.replaceChildren();
+    if (tabHistoryItems.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'tab-history-empty';
+      empty.textContent = 'No recent tabs yet';
+      tabHistoryMenu.appendChild(empty);
+      return;
+    }
+    for (const item of tabHistoryItems) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tab-history-item';
+      btn.textContent = item.label || item.url;
+      btn.title = item.url;
+      btn.addEventListener('click', async () => {
+        hideTabHistory();
+        await api.openConversation({ service: item.service, url: item.url });
+        await refreshTabs();
+      });
+      tabHistoryMenu.appendChild(btn);
+    }
+  }
+
+  async function refreshTabHistory() {
+    try {
+      const res = await api.getTabHistory();
+      tabHistoryItems = (res && res.items) || [];
+    } catch {
+      tabHistoryItems = [];
+    }
+    renderTabHistoryMenu();
+  }
+
+  function hideTabHistory() {
+    if (tabHistoryMenu) tabHistoryMenu.classList.add('hidden');
+  }
+
+  // Show the Home composer only while the active tab is a Home tab; chat tabs
+  // are real WebContentsViews layered above this renderer.
+  function syncHomeVisibility() {
+    const active = tabsState.find((t) => t.active);
+    const prevActiveId = activeTabId;
+    activeTabId = active ? active.id : null;
+    activeTabKind = active ? active.kind : null;
+    // Only mirror the active service into the dropdown when the active tab
+    // actually changes — never on a late title update, which would clobber a
+    // selection the user is making.
+    if (
+      activeTabId !== prevActiveId &&
+      serviceSelect && active && active.kind === 'chat' && active.service
+    ) {
+      serviceSelect.value = active.service;
+    }
+    const shouldShow = activeTabKind === 'home';
+    if (shouldShow === homeVisible) return;
+    homeVisible = shouldShow;
+    if (homePage) homePage.classList.toggle('hidden', !shouldShow);
+    if (shouldShow) {
+      refreshHomePrompts();
+      loadPackBudget();
+      setTimeout(() => {
+        if (homePrompt) homePrompt.focus();
+        growHomePrompt();
+      }, 0);
+    }
+  }
+
+  async function loadPackBudget() {
+    try { packBudget = await api.getPackBudget(); } catch {}
+    renderPackBudgetUI();
+  }
+
+  async function openHome() {
+    await api.openHome();
+    await refreshTabs();
+  }
+
+  async function openServiceTab(service) {
+    if (!service) return;
+    await api.createTab(service);
+    await refreshTabs();
+  }
+
+  if (homeBtn) homeBtn.addEventListener('click', openHome);
+
   if (serviceSelect) {
     for (const service of serviceOrder) {
       const opt = document.createElement('option');
@@ -269,45 +351,319 @@
       opt.textContent = SERVICE_LABELS[service] || service;
       serviceSelect.appendChild(opt);
     }
-    serviceSelect.addEventListener('change', async () => {
-      const res = await api.switchService(serviceSelect.value);
-      if (res && res.success) {
-        await refreshServiceButtons();
-        await refreshRecentButtons();
+    serviceSelect.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        openServiceTab(serviceSelect.value);
       }
     });
   }
 
-  if (recentSelect) {
-    recentSelect.addEventListener('change', () => {
-      const url = recentSelect.value;
-      recentSelect.selectedIndex = -1;
-      if (url) api.openConversation({ url });
+  if (newTabBtn) {
+    newTabBtn.addEventListener('click', () => {
+      openServiceTab(serviceSelect ? serviceSelect.value : 'deepseek');
     });
   }
 
-  if (newChatBtn) {
-    newChatBtn.addEventListener('click', () => {
-      api.newChat();
+  if (tabHistoryBtn) {
+    tabHistoryBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!tabHistoryMenu) return;
+      const willShow = tabHistoryMenu.classList.contains('hidden');
+      tabHistoryMenu.classList.toggle('hidden');
+      if (willShow) refreshTabHistory();
     });
   }
-
-  recentButtons.forEach((btn, i) => {
-    if (!btn) return;
-    btn.addEventListener('click', () => {
-      const item = recentItems[i];
-      if (!item) return;
-      api.openConversation({ url: item.url });
-    });
+  document.addEventListener('click', (e) => {
+    if (tabHistoryMenu && !tabHistoryMenu.classList.contains('hidden') &&
+        e.target !== tabHistoryBtn && !tabHistoryMenu.contains(e.target)) {
+      hideTabHistory();
+    }
   });
 
-  if (api.onRecentsUpdated) {
-    api.onRecentsUpdated((payload) => {
-      api.getActiveServiceSetting().then((active) => {
-        if (!payload || payload.service === active) {
-          renderRecentButtons(payload && payload.items);
-        }
+  if (api.onTabsUpdated) {
+    api.onTabsUpdated((payload) => {
+      tabsState = (payload && payload.tabs) || [];
+      renderTabStrip();
+      syncHomeVisibility();
+    });
+  }
+  if (api.onTabHistoryUpdated) {
+    api.onTabHistoryUpdated((payload) => {
+      tabHistoryItems = (payload && payload.items) || [];
+      renderTabHistoryMenu();
+    });
+  }
+
+  // ---------- Home composer (context pack + prompt + model chooser) ----------
+
+  function setHomeStatus(message, kind = '') {
+    if (!homeStatus) return;
+    homeStatus.textContent = message || '';
+    homeStatus.className = 'home-status' + (kind ? ' ' + kind : '');
+  }
+
+  // Auto-grow the Home prompt like web chat UIs: grow with content up to a cap,
+  // then scroll. Height must be reset first so it can shrink again.
+  function growHomePrompt() {
+    if (!homePrompt) return;
+    homePrompt.style.height = 'auto';
+    homePrompt.style.height = Math.min(homePrompt.scrollHeight, 160) + 'px';
+  }
+
+  function initHomeModelOptions() {
+    if (!homeModel) return;
+    homeModel.replaceChildren();
+    const auto = document.createElement('option');
+    auto.value = 'auto';
+    auto.textContent = 'Auto — route for me';
+    homeModel.appendChild(auto);
+    for (const service of serviceOrder) {
+      const opt = document.createElement('option');
+      opt.value = service;
+      opt.textContent = SERVICE_LABELS[service] || service;
+      homeModel.appendChild(opt);
+    }
+    homeModel.value = 'auto';
+  }
+
+  async function updateHomeRouteReason() {
+    if (!homeRouteReason) return;
+    if (!homeModel || homeModel.value !== 'auto') {
+      homeRouteReason.textContent = '';
+      return;
+    }
+    const prompt = homePrompt ? homePrompt.value.trim() : '';
+    try {
+      const res = await api.routePrompt({ prompt });
+      if (res && res.ok) {
+        homeRouteReason.textContent =
+          `→ ${SERVICE_LABELS[res.service] || res.service} · ${res.reason}`;
+      }
+    } catch {}
+  }
+
+  function homePackList() {
+    return Array.from(homePackItemsById.values()).sort(
+      (a, b) => a.relPath.localeCompare(b.relPath) || a.startLine - b.startLine
+    );
+  }
+
+  // Context supplied to the unified list for the Home composer. Home keeps the
+  // lighter action set (no whole-file/remove); it is a quick, ephemeral picker.
+  function homePackListContext() {
+    return {
+      included: (id) => homePackIncluded.has(id),
+      setIncluded: (id, on) => {
+        if (on) homePackIncluded.add(id);
+        else homePackIncluded.delete(id);
+      },
+      onSelectionChange: () => { refreshHomePackText(); },
+      onOpenFile: (group) => openPackFileInEditor(group),
+      onOpenItem: (it) => openPackItemInEditor(it),
+    };
+  }
+
+  function renderHomePackCandidates() {
+    if (!homePackCandidates) return;
+    renderPackList(homePackCandidates, homePackList(), homePackListContext());
+    paintHomePackMode();
+  }
+
+  function paintHomePackMode() {
+    const raw = homePackViewMode === 'raw';
+    if (homePackPreview) {
+      homePackPreview.textContent = homePackText;
+      homePackPreview.classList.toggle('hidden', !raw);
+    }
+    if (homePackCandidates) homePackCandidates.classList.toggle('hidden', raw);
+  }
+
+  function updateHomePackMeter() {
+    if (!homeMeterFill) return;
+    const used = Array.from(homePackItemsById.values())
+      .filter((it) => homePackIncluded.has(it.id))
+      .reduce((n, it) => n + (Number(it.bytes) || 0), 0);
+    const pct = packBudget > 0 ? Math.min(100, (used / packBudget) * 100) : 0;
+    homeMeterFill.style.width = pct + '%';
+    homeMeterFill.classList.toggle('over', used > packBudget);
+  }
+
+  async function refreshHomePackText() {
+    const items = Array.from(homePackItemsById.values()).filter((it) => homePackIncluded.has(it.id));
+    let bytes = 0;
+    try {
+      const res = await api.formatContextPack({
+        query: homePackQuery ? homePackQuery.value.trim() : '',
+        items,
       });
+      homePackText = (res && res.text) || '';
+      bytes = (res && res.bytes) || 0;
+    } catch {
+      homePackText = '';
+    }
+    paintHomePackMode();
+    updateHomePackMeter();
+    if (homePackSummary) {
+      homePackSummary.textContent = items.length
+        ? `${items.length} item${items.length === 1 ? '' : 's'} included · ${formatBytes(bytes)} of ${formatBytes(packBudget)}`
+        : '';
+    }
+  }
+
+  async function runHomePack() {
+    const q = homePackQuery ? homePackQuery.value.trim() : '';
+    const prompt = homePrompt ? homePrompt.value.trim() : '';
+    if (!q && !prompt) {
+      setHomeStatus('Type a query first', 'error');
+      return;
+    }
+    setHomeStatus('Searching…');
+    let res = null;
+    try {
+      res = await api.buildContextPack({
+        query: q,
+        semanticQuery: q || prompt,
+        budgetBytes: packBudget,
+        expand: {
+          references: homePackRefs ? homePackRefs.checked : true,
+          imports: homePackImports ? homePackImports.checked : true,
+          semantic: homePackSemantic ? homePackSemantic.checked : false,
+        },
+      });
+    } catch (err) {
+      setHomeStatus('Pack build failed: ' + (err.message || 'unknown'), 'error');
+      return;
+    }
+    if (!res || !res.ok) {
+      setHomeStatus((res && res.error) || 'Pack build failed', 'error');
+      return;
+    }
+    homePackItemsById = new Map();
+    homePackIncluded = new Set();
+    for (const it of res.items || []) {
+      homePackItemsById.set(it.id, it);
+      if (it.included) homePackIncluded.add(it.id);
+    }
+    renderHomePackCandidates();
+    await refreshHomePackText();
+    const added = (res.items || []).filter((it) => homePackIncluded.has(it.id)).length;
+    setHomeStatus(`${(res.items || []).length} candidate(s) · ${added} included`);
+  }
+
+  async function refreshHomePrompts() {
+    if (!homePromptSelect) return;
+    let general = [];
+    let pack = [];
+    try {
+      const [g, p] = await Promise.all([
+        api.listPrompts('general'),
+        api.listPrompts('pack'),
+      ]);
+      general = (g && g.prompts) || [];
+      pack = (p && p.prompts) || [];
+    } catch {}
+    homePromptSelect.replaceChildren();
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = 'Prompt presets…';
+    homePromptSelect.appendChild(ph);
+    const addGroup = (label, prompts) => {
+      if (!prompts.length) return;
+      const group = document.createElement('optgroup');
+      group.label = label;
+      for (const p of prompts) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        opt.dataset.text = p.text || '';
+        group.appendChild(opt);
+      }
+      homePromptSelect.appendChild(group);
+    };
+    addGroup('General', general);
+    addGroup('Context pack', pack);
+    homePromptSelect.selectedIndex = 0;
+  }
+
+  async function submitHome() {
+    const prompt = homePrompt ? homePrompt.value.trim() : '';
+    const packText = homePackText.trim();
+    if (!prompt && !packText) {
+      setHomeStatus('Type a prompt first', 'error');
+      return;
+    }
+    const service = homeModel ? homeModel.value : 'auto';
+    setHomeStatus('Opening…');
+    if (homeSubmitBtn) homeSubmitBtn.disabled = true;
+    try {
+      const res = await api.submitPrompt({ service, prompt, packText });
+      if (!res || !res.ok) {
+        setHomeStatus((res && res.error) || 'Send failed', 'error');
+        return;
+      }
+      const label = SERVICE_LABELS[res.service] || res.service;
+      const why = res.reason ? ` (${res.reason})` : '';
+      // Keep the draft so it can be sent to another model without retyping.
+      setHomeStatus(`Sent to ${label}${why} — pick another model to send again`);
+      await refreshTabs();
+    } catch (err) {
+      setHomeStatus('Send failed: ' + (err.message || 'unknown'), 'error');
+    } finally {
+      if (homeSubmitBtn) homeSubmitBtn.disabled = false;
+    }
+  }
+
+  if (homeSubmitBtn) homeSubmitBtn.addEventListener('click', submitHome);
+  if (homePackSearchBtn) homePackSearchBtn.addEventListener('click', runHomePack);
+  if (homePackQuery) {
+    homePackQuery.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); runHomePack(); }
+    });
+  }
+  if (homePackSemantic) {
+    homePackSemantic.addEventListener('change', async () => {
+      if (homePackSemantic.checked) {
+        setHomeStatus('Enabling semantic search…');
+        const ok = await enableSemantic();
+        if (homePackQuery && homePackQuery.value.trim()) {
+          await runHomePack();
+        } else {
+          setHomeStatus(ok ? 'Semantic search ready' : 'Semantic search unavailable', ok ? '' : 'error');
+        }
+      } else {
+        semanticEnabled = false;
+        semanticBannerDismissed = false;
+        try { await api.setSemanticEnabled(false); } catch {}
+        await refreshSemanticBanner();
+        setHomeStatus('');
+      }
+    });
+  }
+  if (homePrompt) {
+    homePrompt.addEventListener('input', () => {
+      updateHomeRouteReason();
+      growHomePrompt();
+    });
+    homePrompt.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        submitHome();
+      }
+    });
+  }
+  if (homeModel) homeModel.addEventListener('change', updateHomeRouteReason);
+  if (homePromptSelect) {
+    homePromptSelect.addEventListener('change', () => {
+      const opt = homePromptSelect.selectedOptions[0];
+      const text = opt && opt.dataset ? opt.dataset.text : '';
+      if (text && homePrompt) {
+        homePrompt.value = text;
+        homePrompt.focus();
+        growHomePrompt();
+        updateHomeRouteReason();
+      }
+      homePromptSelect.selectedIndex = 0;
     });
   }
 
@@ -623,6 +979,7 @@
     }
     editOverlayOpen = true;
     editOverlay.classList.remove('hidden');
+    clearResponseNotice();
     // Native chat view sits above this HTML; hide it so the modal is visible.
     await api.setChatVisible(false);
     setEditResult('');
@@ -634,6 +991,9 @@
     } catch {}
     try {
       if (editModeToggle) editModeToggle.checked = Boolean(await api.getEditMode());
+    } catch {}
+    try {
+      if (editWatchResponses) editWatchResponses.checked = Boolean(await api.getWatchResponses());
     } catch {}
     try {
       renderEditTags(await api.getEditSet());
@@ -654,6 +1014,28 @@
   if (editOverlay) {
     editOverlay.addEventListener('click', (e) => {
       if (e.target === editOverlay) closeEditOverlay();
+    });
+  }
+
+  // ---------- Response watcher notice ----------
+  function clearResponseNotice() {
+    if (editPanelBtn) editPanelBtn.classList.remove('has-notice');
+  }
+
+  if (editWatchResponses) {
+    editWatchResponses.addEventListener('change', async () => {
+      try {
+        await api.setWatchResponses(editWatchResponses.checked);
+      } catch {}
+    });
+  }
+
+  if (api.onChatResponseDetected) {
+    api.onChatResponseDetected(() => {
+      if (editPanelBtn) editPanelBtn.classList.add('has-notice');
+      if (editOverlayOpen) {
+        setEditResult('A reply just finished — click “Pull from chat” to review it.', '');
+      }
     });
   }
 
@@ -715,6 +1097,7 @@
       if (res && res.raw) {
         if (editOutputText) editOutputText.value = res.raw;
         resetPreview();
+        clearResponseNotice();
         setEditResult(res.ok ? 'Pulled from chat' : 'Pulled from chat (no blocks parsed yet)', res.ok ? 'ok' : '');
       } else {
         setEditResult((res && res.error) || 'Nothing found in chat', 'error');
@@ -722,10 +1105,31 @@
     });
   }
 
+  function destroyMergeViews() {
+    for (const entry of editMergeViews) {
+      if (window.LibreIDEEditor && window.LibreIDEEditor.destroyMergeView) {
+        window.LibreIDEEditor.destroyMergeView(entry.view);
+      }
+    }
+    editMergeViews = [];
+    if (editPreviewMerge) {
+      editPreviewMerge.replaceChildren();
+      editPreviewMerge.classList.add('hidden');
+    }
+  }
+
   function resetPreview() {
     editPreviewValid = false;
+    destroyMergeViews();
     if (editPreviewWrap) editPreviewWrap.classList.add('hidden');
-    if (editPreviewDiff) editPreviewDiff.textContent = '';
+    if (editPreviewDiff) {
+      editPreviewDiff.textContent = '';
+      editPreviewDiff.classList.remove('hidden');
+    }
+    if (editPreviewNotice) {
+      editPreviewNotice.textContent = '';
+      editPreviewNotice.classList.add('hidden');
+    }
     if (editPreviewSummary) editPreviewSummary.textContent = '';
     if (editApplyBtn) editApplyBtn.disabled = true;
   }
@@ -733,6 +1137,8 @@
   function renderEditPreview(preview) {
     if (!editPreviewWrap || !editPreviewDiff) return;
     editPreviewWrap.classList.remove('hidden');
+    destroyMergeViews();
+
     const valid = preview.valid || 0;
     const invalid = preview.invalid || 0;
     if (editPreviewSummary) {
@@ -740,6 +1146,9 @@
         `${valid} ready` + (invalid ? `, ${invalid} with problems` : '') +
         (preview.total ? ` (${preview.total} block${preview.total === 1 ? '' : 's'})` : '');
     }
+
+    // Text diff stays populated as the fallback (and for invalid blocks) even
+    // when merge views are shown, so the summary is always readable.
     const parts = [];
     for (const p of preview.previews || []) {
       const label = `${p.ok ? '✓' : '✗'} ${p.action || 'replace'} ${p.file}` +
@@ -750,8 +1159,74 @@
       parts.push('');
     }
     editPreviewDiff.textContent = parts.join('\n');
+
+    const editorApi = window.LibreIDEEditor;
+    const mergeables = (preview.previews || []).filter(
+      (p) => p.ok && typeof p.original === 'string' && typeof p.updated === 'string'
+    );
+    const disabledCount = (preview.previews || []).filter((p) => p.mergeDisabled).length;
+
+    if (mergeables.length > 0 && editorApi && editorApi.createMergeView && editPreviewMerge) {
+      editPreviewMerge.replaceChildren();
+      editPreviewMerge.classList.remove('hidden');
+      editPreviewDiff.classList.add('hidden');
+      for (const p of mergeables) {
+        const host = document.createElement('div');
+        host.className = 'merge-host';
+        const label = document.createElement('div');
+        label.className = 'merge-label';
+        label.textContent = `${p.action || 'replace'} ${p.file}`;
+        host.appendChild(label);
+        const mount = document.createElement('div');
+        host.appendChild(mount);
+        editPreviewMerge.appendChild(host);
+        try {
+          const view = editorApi.createMergeView(mount, p.original, p.updated, { fileName: p.file });
+          editMergeViews.push({ preview: p, view });
+        } catch (err) {
+          // A merge failure must not hide the text diff.
+          host.remove();
+        }
+      }
+      if (editMergeViews.length === 0) {
+        editPreviewMerge.classList.add('hidden');
+        editPreviewDiff.classList.remove('hidden');
+      }
+    } else {
+      editPreviewDiff.classList.remove('hidden');
+    }
+
+    if (editPreviewNotice) {
+      if (disabledCount > 0) {
+        editPreviewNotice.textContent =
+          `Interactive merge disabled for ${disabledCount} file` +
+          `${disabledCount === 1 ? '' : 's'} larger than 256 KB — showing the text diff.`;
+        editPreviewNotice.classList.remove('hidden');
+      } else {
+        editPreviewNotice.textContent = '';
+        editPreviewNotice.classList.add('hidden');
+      }
+    }
+
     editPreviewValid = valid > 0;
     if (editApplyBtn) editApplyBtn.disabled = !editPreviewValid;
+  }
+
+  // Collect hand-edited proposed documents. Only files whose merge doc differs
+  // from the model's proposal are sent as overrides, so untouched edits still
+  // use the exact validated SEARCH/REPLACE ops (including delete-file).
+  function collectOverrides() {
+    const overrides = {};
+    const editorApi = window.LibreIDEEditor;
+    if (!editorApi || !editorApi.getMergeDoc) return overrides;
+    for (const entry of editMergeViews) {
+      const doc = editorApi.getMergeDoc(entry.view);
+      const abs = entry.preview && entry.preview.absPath;
+      if (typeof doc === 'string' && abs && doc !== entry.preview.updated) {
+        overrides[abs] = doc;
+      }
+    }
+    return overrides;
   }
 
   if (editPreviewBtn) {
@@ -795,7 +1270,7 @@
         setEditResult('Paste the model output first', 'error');
         return;
       }
-      const res = await api.applyEditsFromText(raw);
+      const res = await api.applyEditsFromText({ raw, overrides: collectOverrides() });
       const results = (res && res.results) || [];
       if (res && res.ok) {
         const n = res.applied != null ? res.applied : results.filter((r) => r.ok).length;
@@ -1430,13 +1905,38 @@
 
   function highlightOrPlain(text, langId) {
     const lines = String(text).split('\n');
-    if (window.AideEditor && typeof window.AideEditor.highlightLines === 'function') {
+    if (window.LibreIDEEditor && typeof window.LibreIDEEditor.highlightLines === 'function') {
       try {
-        const runs = window.AideEditor.highlightLines(text, langId);
+        const runs = window.LibreIDEEditor.highlightLines(text, langId);
         if (Array.isArray(runs) && runs.length === lines.length) return { lines, runs };
       } catch {}
     }
     return { lines, runs: lines.map((t) => [{ text: t, cls: null }]) };
+  }
+
+  // Append syntax-highlighted, line-numbered code rows to `container`. Shared by
+  // the search snippets and the context-pack preview. `startLine` is the file
+  // line number of the first line; `matchLine` (optional) flags one row.
+  function appendCodeRows(container, text, langId, opts = {}) {
+    const startLine = opts.startLine || 1;
+    const regex = opts.regex || null;
+    const matchLine = opts.matchLine || 0;
+    const showLineNumbers = opts.lineNumbers !== false;
+    const hl = highlightOrPlain(text, langId);
+    for (let i = 0; i < hl.lines.length; i++) {
+      const fileLine = startLine + i;
+      const row = document.createElement('div');
+      row.className = 'snippet-line' + (fileLine === matchLine ? ' match-line' : '');
+      const ln = document.createElement('span');
+      ln.className = 'snippet-ln';
+      if (showLineNumbers) ln.textContent = String(fileLine);
+      const src = document.createElement('span');
+      src.className = 'snippet-src';
+      appendRuns(src, hl.lines[i], hl.runs[i], findMatches(hl.lines[i], regex));
+      row.appendChild(ln);
+      row.appendChild(src);
+      container.appendChild(row);
+    }
   }
 
   function renderSnippet(sn, hit, regex) {
@@ -1451,48 +1951,68 @@
       label.className = 'snippet-imports-label';
       label.textContent = 'imports';
       imp.appendChild(label);
-      const hl = highlightOrPlain(sn.imports, langId);
-      for (let i = 0; i < hl.lines.length; i++) {
-        const row = document.createElement('div');
-        row.className = 'snippet-line';
-        const ln = document.createElement('span');
-        ln.className = 'snippet-ln';
-        const src = document.createElement('span');
-        src.className = 'snippet-src';
-        appendRuns(src, hl.lines[i], hl.runs[i], []);
-        row.appendChild(ln);
-        row.appendChild(src);
-        imp.appendChild(row);
-      }
+      appendCodeRows(imp, sn.imports, langId, { lineNumbers: false });
       wrap.appendChild(imp);
     }
 
     const body = String((sn && sn.body) || hit.text || '');
-    const hl = highlightOrPlain(body, langId);
     const startLine = (sn && sn.startLine) || hit.line || 1;
-    for (let i = 0; i < hl.lines.length; i++) {
-      const fileLine = startLine + i;
-      const row = document.createElement('div');
-      row.className = 'snippet-line' + (fileLine === hit.line ? ' match-line' : '');
-      const ln = document.createElement('span');
-      ln.className = 'snippet-ln';
-      ln.textContent = String(fileLine);
-      const src = document.createElement('span');
-      src.className = 'snippet-src';
-      appendRuns(src, hl.lines[i], hl.runs[i], findMatches(hl.lines[i], regex));
-      row.appendChild(ln);
-      row.appendChild(src);
-      wrap.appendChild(row);
-    }
+    appendCodeRows(wrap, body, langId, { startLine, regex, matchLine: hit.line });
 
     return wrap;
   }
 
-  function renderSearchResults(res) {
+  // A filename match with no content hits: a compact, openable row shown above
+  // the content results so searching "index.html" surfaces the file itself.
+  function renderFileMatchRow(f) {
+    const li = document.createElement('li');
+    li.className = 'result-file result-file-match';
+
+    const header = document.createElement('div');
+    header.className = 'result-file-header openable';
+    header.title = 'Open in code editor';
+    header.addEventListener('click', () => openFileInEditor(f.path));
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'result-file-name';
+    nameEl.textContent = f.relPath || f.path;
+    nameEl.title = f.path;
+
+    const badge = document.createElement('span');
+    badge.className = 'result-name-badge';
+    badge.textContent = 'name';
+
+    const openBtn = document.createElement('button');
+    openBtn.className = 'copy-btn';
+    openBtn.textContent = '⌨';
+    openBtn.title = 'Open in code editor';
+    openBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openFileInEditor(f.path);
+    });
+
+    header.appendChild(nameEl);
+    header.appendChild(badge);
+    header.appendChild(openBtn);
+    header.appendChild(makeCopyButton('⧉', 'Copy file path', () => f.path));
+    li.appendChild(header);
+    return li;
+  }
+
+  // Line to jump to when a whole search-result file is opened: its first hit.
+  function firstHitLine(hits) {
+    const h = hits && hits[0];
+    if (!h) return 1;
+    return h.line || (h.snippet && h.snippet.startLine) || 1;
+  }
+
+  function renderSearchResults(res, fileMatches = []) {
     if (!searchResults) return;
     searchResults.replaceChildren();
 
     const results = (res && res.results) || [];
+    const nameMatches = Array.isArray(fileMatches) ? fileMatches : [];
     const regex = buildHighlightRegex(lastSearchOpts);
 
     if (searchCommand && searchCommandText) {
@@ -1506,10 +2026,13 @@
       }
     }
 
-    if (results.length === 0) {
+    if (results.length === 0 && nameMatches.length === 0) {
       renderEmpty((res && res.error) ? res.error : 'No matches');
       return;
     }
+
+    // Filename matches first: the file itself, not just its contents.
+    for (const f of nameMatches) searchResults.appendChild(renderFileMatchRow(f));
 
     const groups = new Map();
     for (const r of results) {
@@ -1524,7 +2047,7 @@
       const fileHeader = document.createElement('div');
       fileHeader.className = 'result-file-header openable';
       fileHeader.title = 'Open in code editor';
-      fileHeader.addEventListener('click', () => openFileInEditor(filePath));
+      fileHeader.addEventListener('click', () => openFileInEditor(filePath, firstHitLine(hits)));
 
       const nameEl = document.createElement('span');
       nameEl.className = 'result-file-name';
@@ -1551,7 +2074,7 @@
       openBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openFileInEditor(filePath);
+        openFileInEditor(filePath, firstHitLine(hits));
       });
 
       fileHeader.appendChild(nameEl);
@@ -1575,8 +2098,21 @@
         textEl.className = 'result-text';
         const plainText = String(hit.text || '').trim();
         appendRuns(textEl, plainText, [{ text: plainText, cls: null }], findMatches(plainText, regex));
+
+        const hitOpenBtn = document.createElement('button');
+        hitOpenBtn.type = 'button';
+        hitOpenBtn.className = 'result-open';
+        hitOpenBtn.textContent = '⌨';
+        hitOpenBtn.title = 'Open in code editor at this line';
+        hitOpenBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openFileInEditor(filePath, hit.line || firstHitLine(hits));
+        });
+
         summary.appendChild(lineEl);
         summary.appendChild(textEl);
+        summary.appendChild(hitOpenBtn);
         details.appendChild(summary);
 
         const sn = hit.snippet || {};
@@ -1625,24 +2161,33 @@
     };
     lastSearchOpts = opts;
 
+    // Name search runs alongside the content search so a query like "index.html"
+    // surfaces the file even when the string never appears inside a file.
+    const fileHitsPromise = (typeof api.searchFiles === 'function')
+      ? api.searchFiles(query).catch(() => [])
+      : Promise.resolve([]);
+
     try {
       const res = await api.searchContents(opts);
+      const fileHits = await fileHitsPromise;
       if (token !== searchToken) return; // stale
 
       if (!res || !res.ok) {
         if (searchStatus) searchStatus.textContent = (res && res.error) || 'Search failed';
-        renderSearchResults({ results: [], command: res && res.command });
+        renderSearchResults({ results: [], command: res && res.command }, fileHits);
         return;
       }
 
-      renderSearchResults(res);
+      renderSearchResults(res, fileHits);
 
       const results = res.results || [];
       const n = results.length;
       const fileCount = new Set(results.map((r) => r.path)).size;
+      const nameN = Array.isArray(fileHits) ? fileHits.length : 0;
       if (searchStatus) {
         searchStatus.textContent =
           `${n} match${n === 1 ? '' : 'es'} in ${fileCount} file${fileCount === 1 ? '' : 's'}` +
+          (nameN ? ` · ${nameN} file name${nameN === 1 ? '' : 's'}` : '') +
           (res.truncated ? ' (truncated)' : '') +
           (res.note ? ` — ${res.note}` : '');
       }
@@ -1707,8 +2252,9 @@
     const indexing = Boolean(st.indexing);
     const busy = downloading || indexing;
 
-    // Keep the checkbox in sync with the persisted state at all times.
+    // Keep the checkboxes in sync with the persisted state at all times.
     if (packSemantic) packSemantic.checked = enabled;
+    if (homePackSemantic) homePackSemantic.checked = enabled;
 
     // Ready + enabled: fold the banner away.
     if (enabled && st.ready && !busy) {
@@ -1786,9 +2332,10 @@
   }
 
   async function enableSemantic() {
-    if (typeof api.setSemanticEnabled !== 'function') return;
+    if (typeof api.setSemanticEnabled !== 'function') return false;
     semanticEnabled = true;
     if (packSemantic) packSemantic.checked = true;
+    if (homePackSemantic) homePackSemantic.checked = true;
     try { await api.setSemanticEnabled(true); } catch {}
 
     // Auto-download the model first when it isn't installed yet. A missing
@@ -1806,7 +2353,7 @@
         const dl = await api.downloadSemanticModel({});
         if (dl && dl.ok === false && !/No model URL/.test(dl.error || '')) {
           renderSemanticBanner({ enabled: true, error: dl.error || true });
-          return;
+          return false;
         }
       } catch {
         // Ignore: fell through to indexing with whatever model is available.
@@ -1818,11 +2365,13 @@
       const res = await api.rebuildSemanticIndex({});
       if (res && res.ok === false) {
         renderSemanticBanner({ enabled: true, error: res.error || true });
-      } else {
-        await refreshSemanticBanner();
+        return false;
       }
+      await refreshSemanticBanner();
+      return true;
     } catch {
       renderSemanticBanner({ enabled: true, error: true });
+      return false;
     }
   }
 
@@ -1850,12 +2399,421 @@
     return sortedPackItems().filter((it) => packIncluded.has(it.id));
   }
 
+  // ---------- Candidate tree (file -> instances) ----------
+
+  // Group a sorted item list by file so the candidates render as a tree: one
+  // file node with its matches nested beneath it.
+  function packFileGroups(list) {
+    const groups = [];
+    const byKey = new Map();
+    for (const it of list) {
+      const key = it.relPath || it.path || '';
+      let g = byKey.get(key);
+      if (!g) {
+        g = { key, relPath: it.relPath || it.path || key, path: it.path, items: [] };
+        byKey.set(key, g);
+        groups.push(g);
+      }
+      g.items.push(it);
+    }
+    return groups;
+  }
+
+  function packRangeLabel(it) {
+    return it.startLine === it.endLine ? `L${it.startLine}` : `L${it.startLine}–${it.endLine}`;
+  }
+
+  function makePackKindBadge(kind) {
+    const el = document.createElement('span');
+    el.className = 'pack-kind kind-' + kind;
+    el.textContent = PACK_BADGE[kind] || 'ctx';
+    return el;
+  }
+
+  function makePackChildLabel(it) {
+    const p = document.createElement('span');
+    p.className = 'pack-cand-path pack-child-name';
+    p.textContent = it.symbol || packRangeLabel(it);
+    p.title = it.symbol
+      ? `${it.path || it.relPath} · ${it.symbol}`
+      : (it.path || it.relPath);
+    return p;
+  }
+
+  function makePackRangeMeta(it) {
+    const meta = document.createElement('span');
+    meta.className = 'pack-cand-meta';
+    meta.textContent = `${packRangeLabel(it)} · ${formatBytes(it.bytes)}`;
+    return meta;
+  }
+
+  // Absolute path for a file group (the first item carries it).
+  function packGroupPath(group) {
+    return group.path || (group.items[0] && group.items[0].path) || null;
+  }
+
+  // Open a candidate file in the code editor. The pack overlay is modal, so it
+  // has to close first (respecting a declined discard prompt). Without an
+  // explicit line, target the file's first declaration.
+  async function openPackFileInEditor(group, line) {
+    const p = packGroupPath(group);
+    if (!p) return;
+    const target = line || (group.items[0] && group.items[0].startLine) || 1;
+    if (packOverlayOpen) {
+      await closePackOverlay();
+      if (packOverlayOpen) return;
+    }
+    openFileInEditor(p, target);
+  }
+
+  // Open a single declaration at its start line.
+  async function openPackItemInEditor(it) {
+    if (!it || !it.path) return;
+    if (packOverlayOpen) {
+      await closePackOverlay();
+      if (packOverlayOpen) return;
+    }
+    openFileInEditor(it.path, it.startLine || 1);
+  }
+
+  // ---------- Unified pack list (selection + rendered code in one) ----------
+  //
+  // One scrollable list where each file section is collapsible and every
+  // declaration carries its own include checkbox, actions, and highlighted code.
+  // `ctx` supplies the include state and callbacks:
+  //   { included(id), setIncluded(id, on), onSelectionChange(),
+  //     onRemove?(it), onWholeFile?(it), onOpenFile?(group), onOpenItem?(it) }
+  // File bodies render their (expensive) highlighted code lazily on first open.
+
+  function makePackImportsRow(it) {
+    const li = document.createElement('li');
+    li.className = 'pack-imports';
+
+    const head = document.createElement('div');
+    head.className = 'pack-imports-head';
+    const label = document.createElement('span');
+    label.className = 'pack-imports-label';
+    label.textContent = 'imports';
+    head.appendChild(label);
+    li.appendChild(head);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'pack-code-wrap';
+    li.appendChild(wrap);
+
+    let built = false;
+    const buildCode = () => {
+      if (built) return;
+      built = true;
+      const code = document.createElement('div');
+      code.className = 'snippet-code pack-code';
+      appendCodeRows(code, String(it.imports || '').replace(/\s+$/, ''), it.lang || 'text', {
+        lineNumbers: false,
+      });
+      wrap.appendChild(code);
+    };
+
+    return { li, buildCode };
+  }
+
+  function makePackDeclRow(it, ctx) {
+    const li = document.createElement('li');
+    li.className = 'pack-candidate';
+    const setExcluded = (off) => li.classList.toggle('excluded', off);
+    setExcluded(!ctx.included(it.id));
+
+    const row = document.createElement('div');
+    row.className = 'pack-candidate-row';
+
+    const label = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = ctx.included(it.id);
+    cb.addEventListener('change', () => {
+      ctx.setIncluded(it.id, cb.checked);
+      setExcluded(!cb.checked);
+      ctx.onSelectionChange();
+    });
+    label.appendChild(cb);
+    label.appendChild(makePackKindBadge(it.kind));
+    label.appendChild(makePackChildLabel(it));
+    label.appendChild(makePackRangeMeta(it));
+    row.appendChild(label);
+
+    if (typeof ctx.onOpenItem === 'function') {
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'pack-open pack-open-line';
+      openBtn.textContent = '⌨';
+      openBtn.title = 'Open in code editor at this line';
+      openBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.onOpenItem(it);
+      });
+      row.appendChild(openBtn);
+    }
+
+    if (typeof ctx.onWholeFile === 'function') {
+      const whole = document.createElement('button');
+      whole.type = 'button';
+      whole.className = 'pack-whole' + (it.wholeFile ? ' active' : '');
+      whole.textContent = '{}';
+      whole.title = it.wholeFile
+        ? 'Whole file included — click for snippet only'
+        : 'Include the whole file';
+      whole.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.onWholeFile(it);
+      });
+      row.appendChild(whole);
+    }
+
+    if (typeof ctx.onRemove === 'function') {
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'pack-remove';
+      rm.textContent = '×';
+      rm.title = 'Remove from pack';
+      rm.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.onRemove(it);
+      });
+      row.appendChild(rm);
+    }
+
+    li.appendChild(row);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'pack-code-wrap';
+    li.appendChild(wrap);
+
+    let built = false;
+    const buildCode = () => {
+      if (built) return;
+      built = true;
+      const code = document.createElement('div');
+      code.className = 'snippet-code pack-code';
+      appendCodeRows(code, String(it.body || '').replace(/\s+$/, ''), it.lang || 'text', {
+        startLine: it.startLine || 1,
+      });
+      wrap.appendChild(code);
+    };
+
+    return { li, id: it.id, checkbox: cb, setExcluded, buildCode };
+  }
+
+  // A collapsible file section. All declaration rows are built eagerly (cheap
+  // metadata) so selection state is always correct; their code is filled on the
+  // first open so a large pack never builds every highlighted block up front.
+  function makePackFileSection(group, ctx, defaultOpen) {
+    const li = document.createElement('li');
+    li.className = 'pack-file pack-file-sec';
+
+    const header = document.createElement('div');
+    header.className = 'pack-file-header pack-file-summary';
+
+    const disc = document.createElement('button');
+    disc.type = 'button';
+    disc.className = 'pack-disclosure';
+    disc.title = 'Collapse / expand';
+    disc.setAttribute('aria-label', 'Collapse or expand file');
+    header.appendChild(disc);
+
+    const fileCb = document.createElement('input');
+    fileCb.type = 'checkbox';
+    fileCb.className = 'pack-file-check';
+    fileCb.title = 'Include / exclude every match in this file';
+    header.appendChild(fileCb);
+
+    const name = document.createElement('span');
+    name.className = 'pack-file-name pack-file-path';
+    name.textContent = group.relPath;
+    name.title = group.path || group.relPath;
+    header.appendChild(name);
+
+    const count = document.createElement('span');
+    count.className = 'pack-file-count';
+    count.textContent = String(group.items.length);
+    header.appendChild(count);
+
+    const ranges = document.createElement('span');
+    ranges.className = 'pack-file-ranges';
+    ranges.textContent = group.items.map((it) => packRangeLabel(it)).join(', ');
+    header.appendChild(ranges);
+
+    if (typeof ctx.onOpenFile === 'function') {
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'pack-open';
+      openBtn.textContent = '⌨';
+      openBtn.title = 'Open in code editor';
+      openBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.onOpenFile(group);
+      });
+      header.appendChild(openBtn);
+    }
+
+    li.appendChild(header);
+
+    const children = document.createElement('ul');
+    children.className = 'pack-children';
+    li.appendChild(children);
+
+    const rows = [];
+    let importsRow = null;
+    for (const it of group.items) {
+      if (!importsRow && it.imports && it.imports.trim()) {
+        importsRow = makePackImportsRow(it);
+        children.appendChild(importsRow.li);
+      }
+      const row = makePackDeclRow(it, ctx);
+      children.appendChild(row.li);
+      rows.push(row);
+    }
+
+    let codesBuilt = false;
+    const buildCodes = () => {
+      if (codesBuilt) return;
+      codesBuilt = true;
+      for (const row of rows) row.buildCode();
+      if (importsRow) importsRow.buildCode();
+    };
+
+    const setOpen = (open) => {
+      li.classList.toggle('open', open);
+      disc.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) buildCodes();
+    };
+
+    disc.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(!li.classList.contains('open'));
+    });
+
+    const sync = () => {
+      const n = group.items.filter((it) => ctx.included(it.id)).length;
+      fileCb.checked = n > 0 && n === group.items.length;
+      fileCb.indeterminate = n > 0 && n < group.items.length;
+      li.classList.toggle('excluded', n === 0);
+    };
+
+    const setGroupIncluded = (on) => {
+      for (const it of group.items) ctx.setIncluded(it.id, on);
+      for (const row of rows) {
+        row.checkbox.checked = on;
+        row.setExcluded(!on);
+      }
+    };
+
+    fileCb.addEventListener('change', () => {
+      setGroupIncluded(fileCb.checked);
+      sync();
+      ctx.onSelectionChange();
+    });
+
+    sync();
+    setOpen(defaultOpen);
+
+    return { li, items: group.items, sync, setGroupIncluded };
+  }
+
+  function makePackRootRow(items, sections, ctx) {
+    const rootLi = document.createElement('li');
+    rootLi.className = 'pack-root';
+
+    const header = document.createElement('div');
+    header.className = 'pack-file-header';
+
+    const rootCb = document.createElement('input');
+    rootCb.type = 'checkbox';
+    rootCb.className = 'pack-file-check';
+    rootCb.title = 'Include / exclude every result';
+
+    const name = document.createElement('span');
+    name.className = 'pack-file-name';
+    name.textContent = 'All results';
+    name.title = `${sections.length} file${sections.length === 1 ? '' : 's'} · ${items.length} match${items.length === 1 ? '' : 'es'}`;
+
+    const count = document.createElement('span');
+    count.className = 'pack-file-count';
+    count.textContent = String(items.length);
+
+    header.appendChild(rootCb);
+    header.appendChild(name);
+    header.appendChild(count);
+    rootLi.appendChild(header);
+
+    const sync = () => {
+      const n = items.filter((it) => ctx.included(it.id)).length;
+      rootCb.checked = n > 0 && n === items.length;
+      rootCb.indeterminate = n > 0 && n < items.length;
+      rootLi.classList.toggle('excluded', n === 0);
+    };
+
+    rootCb.addEventListener('change', () => {
+      const on = rootCb.checked;
+      for (const sec of sections) sec.setGroupIncluded(on);
+      for (const sec of sections) sec.sync();
+      sync();
+      ctx.onSelectionChange();
+    });
+
+    const children = document.createElement('ul');
+    children.className = 'pack-children';
+    for (const sec of sections) children.appendChild(sec.li);
+    rootLi.appendChild(children);
+
+    sync();
+    return { li: rootLi, sync };
+  }
+
+  // Render the whole list into `container`. `items` is every candidate (included
+  // and excluded); the payload itself only uses the included subset.
+  function renderPackList(container, items, ctx) {
+    if (!container) return;
+    container.replaceChildren();
+    container.classList.remove('raw');
+
+    if (!items.length) {
+      const empty = document.createElement('li');
+      empty.className = 'result-empty';
+      empty.textContent = 'No candidates';
+      container.appendChild(empty);
+      return;
+    }
+
+    const groups = packFileGroups(items);
+    // Any include change re-syncs every tri-state checkbox (file + root) before
+    // notifying the caller, so the hierarchy always reflects the item state.
+    const localCtx = Object.assign({}, ctx);
+    const sections = [];
+    const rootRef = { sync: null };
+    localCtx.onSelectionChange = () => {
+      for (const sec of sections) sec.sync();
+      if (rootRef.sync) rootRef.sync();
+      ctx.onSelectionChange();
+    };
+
+    for (let gi = 0; gi < groups.length; gi++) {
+      sections.push(makePackFileSection(groups[gi], localCtx, gi === 0));
+    }
+    const root = makePackRootRow(items, sections, localCtx);
+    rootRef.sync = root.sync;
+    container.appendChild(root.li);
+  }
+
   // The message that Copy/Insert produce: the instruction (if any) followed by
   // the assembled context pack. When the "Refine" toggle is on, the instruction
   // runs through the deterministic refiner first; the context is never rewritten.
   async function refinedPackMessage() {
     const prompt = packPrompt ? packPrompt.value.trim() : '';
-    const context = packPreview ? packPreview.textContent.trim() : '';
+    const context = packRawText.trim();
     let effective = prompt;
     if (prompt && (!packRefine || packRefine.checked)) {
       try {
@@ -1883,10 +2841,13 @@
     const kb = Math.max(4, Math.min(512, Math.round(packBudget / 1024)));
     if (packBudgetSlider) packBudgetSlider.value = String(kb);
     if (packBudgetValue) packBudgetValue.textContent = `${kb} KB`;
+    if (homeBudgetSlider) homeBudgetSlider.value = String(kb);
+    if (homeBudgetValue) homeBudgetValue.textContent = `${kb} KB`;
     document.querySelectorAll('.pack-preset').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.bytes) === packBudget);
     });
     updatePackMeter();
+    updateHomePackMeter();
   }
 
   const PACK_BADGE = {
@@ -1897,88 +2858,31 @@
     window: 'ctx',
   };
 
-  function renderPackCandidates() {
-    if (!packCandidates) return;
-    packCandidates.replaceChildren();
-    const list = sortedPackItems();
-
-    if (list.length === 0) {
-      const empty = document.createElement('li');
-      empty.className = 'result-empty';
-      empty.textContent = 'No candidates';
-      packCandidates.appendChild(empty);
-      return;
-    }
-
-    for (const it of list) {
-      const included = packIncluded.has(it.id);
-      const li = document.createElement('li');
-      li.className = 'pack-candidate' + (included ? '' : ' excluded');
-      const label = document.createElement('label');
-
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = included;
-      cb.addEventListener('change', () => {
-        if (cb.checked) packIncluded.add(it.id);
-        else packIncluded.delete(it.id);
-        li.classList.toggle('excluded', !cb.checked);
-        refreshPackPreview();
-      });
-
-      const kind = document.createElement('span');
-      kind.className = 'pack-kind kind-' + it.kind;
-      kind.textContent = PACK_BADGE[it.kind] || 'ctx';
-
-      const p = document.createElement('span');
-      p.className = 'pack-cand-path';
-      p.textContent = it.relPath;
-      p.title = it.symbol ? `${it.path} · ${it.symbol}` : (it.path || it.relPath);
-
-      const meta = document.createElement('span');
-      meta.className = 'pack-cand-meta';
-      const range = it.startLine === it.endLine
-        ? `L${it.startLine}`
-        : `L${it.startLine}–${it.endLine}`;
-      meta.textContent = `${range} · ${formatBytes(it.bytes)}`;
-
-      label.appendChild(cb);
-      label.appendChild(kind);
-      label.appendChild(p);
-      label.appendChild(meta);
-
-      const whole = document.createElement('button');
-      whole.type = 'button';
-      whole.className = 'pack-whole' + (it.wholeFile ? ' active' : '');
-      whole.textContent = '{}';
-      whole.title = it.wholeFile
-        ? 'Whole file included — click for snippet only'
-        : 'Include the whole file';
-      whole.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleWholeFile(it);
-      });
-
-      const rm = document.createElement('button');
-      rm.type = 'button';
-      rm.className = 'pack-remove';
-      rm.textContent = '×';
-      rm.title = 'Remove from pack';
-      rm.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
+  // Context supplied to the unified list for the pack overlay.
+  function packListContext() {
+    return {
+      included: (id) => packIncluded.has(id),
+      setIncluded: (id, on) => {
+        if (on) packIncluded.add(id);
+        else packIncluded.delete(id);
+      },
+      onSelectionChange: () => { refreshPackPreview(); },
+      onOpenFile: (group) => openPackFileInEditor(group),
+      onOpenItem: (it) => openPackItemInEditor(it),
+      onWholeFile: (it) => toggleWholeFile(it),
+      onRemove: (it) => {
         packItemsById.delete(it.id);
         packIncluded.delete(it.id);
         renderPackCandidates();
         refreshPackPreview();
-      });
+      },
+    };
+  }
 
-      li.appendChild(label);
-      li.appendChild(whole);
-      li.appendChild(rm);
-      packCandidates.appendChild(li);
-    }
+  function renderPackCandidates() {
+    if (!packCandidates) return;
+    renderPackList(packCandidates, sortedPackItems(), packListContext());
+    paintPackMode();
   }
 
   function byteLengthUtf8(s) {
@@ -2012,6 +2916,35 @@
     refreshPackPreview();
   }
 
+  // Toggle the overlay between the interactive list (Rendered) and the flat
+  // payload (Raw). The payload always reflects the included subset.
+  function paintPackMode() {
+    const raw = packViewMode === 'raw';
+    if (packPreview) {
+      packPreview.textContent = packRawText;
+      packPreview.classList.toggle('hidden', !raw);
+    }
+    if (packCandidates) packCandidates.classList.toggle('hidden', raw);
+  }
+
+  // Wire a Rendered/Raw toggle group. `onChange` re-paints the surface.
+  function wirePreviewModes(group, getMode, setMode, onChange) {
+    if (!group) return;
+    const btns = Array.from(group.querySelectorAll('.preview-mode-btn'));
+    const sync = () => {
+      for (const b of btns) b.classList.toggle('active', b.dataset.mode === getMode());
+    };
+    for (const b of btns) {
+      b.addEventListener('click', () => {
+        if (b.dataset.mode === getMode()) return;
+        setMode(b.dataset.mode);
+        sync();
+        onChange();
+      });
+    }
+    sync();
+  }
+
   async function refreshPackPreview() {
     updatePackMeter();
     const items = includedPackItems();
@@ -2027,7 +2960,8 @@
 
     const bytes = (res && res.bytes) || 0;
     const tokens = (res && res.tokens) || 0;
-    if (packPreview) packPreview.textContent = (res && res.text) || '';
+    packRawText = (res && res.text) || '';
+    paintPackMode();
     if (packPreviewMeta) {
       packPreviewMeta.textContent = items.length
         ? `${items.length} item${items.length === 1 ? '' : 's'} · ${formatBytes(bytes)} · ~${tokens}t`
@@ -2116,7 +3050,10 @@
     if (persist) {
       try { await api.setPackBudget(packBudget); } catch {}
     }
-    if (rerun && packOverlayOpen) await runPack();
+    if (!rerun) return;
+    // Rebuild the surface the user is looking at, if it already has a pack.
+    if (packOverlayOpen && packItemsById.size > 0) await runPack();
+    else if (homeVisible && homePackItemsById.size > 0) await runHomePack();
   }
 
   async function openPackOverlay(query) {
@@ -2264,6 +3201,15 @@
       setPackBudget(Number(packBudgetSlider.value) * 1024);
     });
   }
+  if (homeBudgetSlider) {
+    homeBudgetSlider.addEventListener('input', () => {
+      const kb = Number(homeBudgetSlider.value);
+      if (homeBudgetValue) homeBudgetValue.textContent = `${kb} KB`;
+    });
+    homeBudgetSlider.addEventListener('change', () => {
+      setPackBudget(Number(homeBudgetSlider.value) * 1024);
+    });
+  }
   if (packCopyBtn) {
     packCopyBtn.addEventListener('click', async () => {
       const text = await refinedPackMessage();
@@ -2274,6 +3220,19 @@
       setTimeout(() => { packCopyBtn.textContent = prev; }, 900);
     });
   }
+  // Rendered (structured, collapsible) vs Raw (exact payload) preview modes.
+  wirePreviewModes(
+    packPreviewModes,
+    () => packViewMode,
+    (m) => { packViewMode = m; },
+    () => { paintPackMode(); }
+  );
+  wirePreviewModes(
+    homePackPreviewModes,
+    () => homePackViewMode,
+    (m) => { homePackViewMode = m; },
+    () => { paintHomePackMode(); }
+  );
   // Shared by both "Send to Edit" buttons; `mode` selects whole files vs the
   // packed declaration snippets only.
   async function sendPackToEdit(mode) {
@@ -2341,9 +3300,24 @@
     });
   }
 
+  // Record — before CodeMirror handles it — whether this Escape targets the
+  // in-file find bar. Runs in the capture phase so the bar is still in the DOM
+  // even though CodeMirror removes it synchronously during this same dispatch.
+  let escapeFromFind = false;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      escapeFromFind = Boolean(
+        editorPanel && !editorPanel.classList.contains('hidden') &&
+        editorContainer && editorContainer.querySelector('.cm-panels')
+      );
+    }
+  }, true);
+
   // Escape closes the sources modal / open side panel; Ctrl/Cmd+Shift+F toggles Search.
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      // Let CodeMirror close just its own find bar; keep the editor panel open.
+      if (escapeFromFind) { escapeFromFind = false; return; }
       if (packOverlayOpen) closePackOverlay();
       else if (editOverlayOpen) closeEditOverlay();
       else if (sourcesPanel && !sourcesPanel.classList.contains('hidden')) closeSources();
@@ -2361,8 +3335,8 @@
         editorView && editorContainer && !editorContainer.contains(e.target)
       ) {
         e.preventDefault();
-        if (window.AideEditor && typeof window.AideEditor.toggleEditorSearch === 'function') {
-          window.AideEditor.toggleEditorSearch(editorView);
+        if (window.LibreIDEEditor && typeof window.LibreIDEEditor.toggleEditorSearch === 'function') {
+          window.LibreIDEEditor.toggleEditorSearch(editorView);
         }
       }
     }
@@ -2425,17 +3399,114 @@
   }
 
   function languageLabelFor(filePath) {
-    if (window.AideEditor && typeof window.AideEditor.languageIdForFilename === 'function') {
+    if (window.LibreIDEEditor && typeof window.LibreIDEEditor.languageIdForFilename === 'function') {
       try {
-        const id = window.AideEditor.languageIdForFilename(filePath);
+        const id = window.LibreIDEEditor.languageIdForFilename(filePath);
         return id && id !== 'text' ? id : '';
       } catch {}
     }
     return '';
   }
 
-  async function openFileInEditor(filePath) {
+  // Current buffer + viewport, used to hand the editor between the docked panel
+  // and the detached window without losing unsaved edits.
+  function captureEditorState() {
+    return {
+      path: editorPath,
+      content: getEditorValue(),
+      dirty: editorDirtyFlag,
+      cursor: { ...editorCursor },
+      scroll: editorView
+        ? { top: editorView.scrollDOM.scrollTop, left: editorView.scrollDOM.scrollLeft }
+        : { top: 0, left: 0 },
+    };
+  }
+
+  function applyEditorCursorAndScroll(state) {
+    if (!editorView) return;
+    try {
+      const doc = editorView.state.doc;
+      const lineNo = Math.min(Math.max(1, state.cursor.line), doc.lines);
+      const info = doc.line(lineNo);
+      const col = Math.max(1, state.cursor.col);
+      const anchor = Math.min(info.from + (col - 1), info.to);
+      editorView.dispatch({ selection: { anchor } });
+      if (state.scroll) {
+        // Restoring a captured viewport (dock/reattach): honor it exactly.
+        editorView.scrollDOM.scrollTop = state.scroll.top || 0;
+        editorView.scrollDOM.scrollLeft = state.scroll.left || 0;
+      } else {
+        revealEditorLine(lineNo, col);
+      }
+    } catch {}
+  }
+
+  // Center the given line in the editor, if the shared bundle offers the helper.
+  function revealEditorLine(line, col = 1) {
+    if (!editorView) return;
+    if (window.LibreIDEEditor && typeof window.LibreIDEEditor.scrollEditorToLine === 'function') {
+      window.LibreIDEEditor.scrollEditorToLine(editorView, line, col);
+    }
+  }
+
+  // Create/replace the inline CodeMirror view from a handoff payload. Shared by
+  // "open file" (content read from disk) and "dock" (content handed back).
+  async function mountEditor(state) {
+    if (!window.LibreIDEEditor) {
+      await activatePanel('editor');
+      setEditorMessage('Editor bundle missing — run `npm start` to build it.', true);
+      return;
+    }
+
+    if (editorView) { editorView.destroy(); editorView = null; }
+
+    editorPath = state.path || null;
+    const baseName = editorPath ? (editorPath.split(/[\\/]/).pop() || editorPath) : 'No file open';
+    if (editorFileName) {
+      editorFileName.textContent = baseName;
+      editorFileName.title = editorPath || 'No file open';
+    }
+
+    editorLang = editorPath ? languageLabelFor(editorPath) : '';
+    editorCursor = state.cursor ? { ...state.cursor } : { line: 1, col: 1 };
+    editorMessage = '';
+    editorMessageError = false;
+
+    editorView = window.LibreIDEEditor.createEditor(editorContainer, state.content || '', {
+      fileName: editorPath ? baseName : '',
+      onChange: () => { if (!editorDirtyFlag) setEditorDirty(true); },
+      onCursor: ({ line, col }) => {
+        editorCursor = { line, col };
+        renderEditorStatus();
+      },
+    });
+    applyEditorCursorAndScroll(state);
+    setEditorDirty(Boolean(state.dirty));
+    renderEditorStatus();
+    if (editorSearchBtn) editorSearchBtn.classList.remove('active');
+
+    if (editorPanel && editorPanel.classList.contains('hidden')) {
+      await activatePanel('editor');
+    }
+    setTimeout(() => {
+      if (!editorView) return;
+      // The panel may have been hidden at mount time (zero-height layout), so
+      // re-center the target line now that it is on screen.
+      if (!state.scroll && state.cursor) {
+        revealEditorLine(state.cursor.line, state.cursor.col);
+      }
+      editorView.focus();
+    }, 0);
+  }
+
+  async function openFileInEditor(filePath, line = 1) {
     if (!filePath) return;
+
+    // While popped out, the detached window owns the editor: route there.
+    if (editorDetached) {
+      await api.editorOpenFile(filePath, line);
+      return;
+    }
 
     if (editorDirtyFlag && editorPath && filePath !== editorPath) {
       if (!window.confirm('Discard unsaved changes to this file?')) return;
@@ -2449,51 +3520,48 @@
       return;
     }
 
-    if (!window.AideEditor) {
-      await activatePanel('editor');
-      setEditorMessage('Editor bundle missing — run `npm start` to build it.', true);
+    const targetLine = Math.max(1, Math.min(Number(line) || 1, res.content.split('\n').length));
+    await mountEditor({
+      path: filePath,
+      content: res.content,
+      dirty: false,
+      cursor: { line: targetLine, col: 1 },
+    });
+  }
+
+  // Pop the editor into its own OS window. The inline view is only unmounted
+  // after the window acks that it has mounted the buffer (two-phase handoff).
+  async function detachEditor() {
+    if (editorDetached) {
+      await api.focusEditorWindow();
       return;
     }
-
-    if (editorView) { editorView.destroy(); editorView = null; }
-
-    const baseName = filePath.split(/[\\/]/).pop() || filePath;
-    if (editorFileName) {
-      editorFileName.textContent = baseName;
-      editorFileName.title = filePath;
+    try {
+      const res = await api.editorPopout(captureEditorState());
+      if (!res || res.ok === false) {
+        setEditorMessage((res && res.error) || 'Could not open editor window', true);
+      }
+    } catch (err) {
+      setEditorMessage((err && err.message) || 'Could not open editor window', true);
     }
-
-    editorLang = languageLabelFor(filePath);
-    editorCursor = { line: 1, col: 1 };
-    editorMessage = '';
-    editorMessageError = false;
-
-    editorView = window.AideEditor.createEditor(editorContainer, res.content, {
-      fileName: baseName,
-      onChange: () => { if (!editorDirtyFlag) setEditorDirty(true); },
-      onCursor: ({ line, col }) => {
-        editorCursor = { line, col };
-        renderEditorStatus();
-      },
-    });
-    editorPath = filePath;
-    setEditorDirty(false);
-    renderEditorStatus();
-    if (editorSearchBtn) editorSearchBtn.classList.remove('active');
-
-    if (editorPanel && editorPanel.classList.contains('hidden')) {
-      await activatePanel('editor');
-    }
-    setTimeout(() => { if (editorView) editorView.focus(); }, 0);
   }
 
   async function saveEditorFile() {
     if (!editorPath || !editorView) return;
-    const content = getEditorValue();
+
+    // Fix indentation/formatting before writing, preserving the file's style.
+    let content = getEditorValue();
+    let formatSkipped = false;
+    if (window.LibreIDEEditor && typeof window.LibreIDEEditor.formatEditor === 'function') {
+      const fmt = await window.LibreIDEEditor.formatEditor(editorView, editorPath);
+      if (fmt && fmt.ok && typeof fmt.formatted === 'string') content = fmt.formatted;
+      else if (fmt && !fmt.skipped) formatSkipped = true;
+    }
+
     const res = await api.saveFile({ filePath: editorPath, content });
     if (res && res.ok) {
       setEditorDirty(false);
-      setEditorMessage('Saved');
+      setEditorMessage(formatSkipped ? 'Saved (format skipped)' : 'Saved');
     } else {
       setEditorMessage((res && res.error) || 'Save failed', true);
     }
@@ -2508,6 +3576,10 @@
 
   if (editorBtn) {
     editorBtn.addEventListener('click', () => {
+      if (editorDetached) {
+        api.focusEditorWindow();
+        return;
+      }
       if (editorPanel && editorPanel.classList.contains('hidden')) {
         activatePanel('editor');
       } else {
@@ -2515,17 +3587,70 @@
       }
     });
   }
+
+  // Toolbar Terminal button. The floating pill lives inside the terminal's own
+  // native overlay view, which on some Wayland compositors doesn't receive
+  // clicks; the toolbar button lives in the base renderer and always does.
+  if (terminalBtn) {
+    terminalBtn.addEventListener('click', () => api.toggleTerminal());
+  }
+  if (api.onTerminalOpenChanged) {
+    api.onTerminalOpenChanged((state) => {
+      if (terminalBtn) terminalBtn.classList.toggle('active', Boolean(state && state.open));
+    });
+  }
+  if (editorPopoutBtn) {
+    editorPopoutBtn.addEventListener('click', () => {
+      if (editorDetached) api.focusEditorWindow();
+      else detachEditor();
+    });
+  }
   if (closeEditorBtn) closeEditorBtn.addEventListener('click', closeEditor);
   if (editorSaveBtn) editorSaveBtn.addEventListener('click', saveEditorFile);
   if (editorSearchBtn) {
     editorSearchBtn.addEventListener('click', () => {
       if (!editorView) return;
-      if (window.AideEditor && typeof window.AideEditor.toggleEditorSearch === 'function') {
-        const open = window.AideEditor.toggleEditorSearch(editorView);
+      if (window.LibreIDEEditor && typeof window.LibreIDEEditor.toggleEditorSearch === 'function') {
+        const open = window.LibreIDEEditor.toggleEditorSearch(editorView);
         editorSearchBtn.classList.toggle('active', Boolean(open));
       } else {
         editorView.focus();
       }
+    });
+  }
+
+  // Detach handoff, phase 2: the window mounted the buffer, so it is now safe
+  // to drop the inline view and release the side-panel strip.
+  if (api.onEditorPopoutAck) {
+    api.onEditorPopoutAck(async () => {
+      if (editorDetached) return;
+      if (editorView) { editorView.destroy(); editorView = null; }
+      editorDetached = true;
+      await deactivatePanel('editor');
+    });
+  }
+
+  // Reattach handoff: rebuild the inline editor from the returned buffer, then
+  // ack so main can close the window.
+  if (api.onEditorReattach) {
+    api.onEditorReattach(async (state) => {
+      editorDetached = false;
+      await mountEditor(state);
+      try { await api.editorDockAck(); } catch {}
+    });
+  }
+
+  // The window was closed (discard): reset the inline editor to its empty state.
+  if (api.onEditorClosed) {
+    api.onEditorClosed(() => {
+      editorDetached = false;
+      if (editorView) { editorView.destroy(); editorView = null; }
+      editorPath = null;
+      if (editorFileName) {
+        editorFileName.textContent = 'No file open';
+        editorFileName.title = 'No file open';
+      }
+      setEditorDirty(false);
     });
   }
 
@@ -2542,11 +3667,19 @@
   // ---------- Initialization ----------
 
   (async function init() {
-    applyResponsiveToolbar();
-    await refreshServiceButtons();
+    initHomeModelOptions();
     await refreshIndexStatus();
     await syncPanelWidth();
-    await refreshRecentButtons();
+    await refreshTabs();
+    await refreshTabHistory();
+    await refreshHomePrompts();
+    await updateHomeRouteReason();
     await refreshSemanticBanner();
+    // If the renderer reloaded while the editor was popped out, keep routing
+    // file opens to that window.
+    try {
+      const es = await api.getEditorState();
+      if (es && es.detached) editorDetached = true;
+    } catch {}
   })();
 })();

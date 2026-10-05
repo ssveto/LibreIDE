@@ -8,12 +8,29 @@
 // dynamically because the two runtimes expose different "parent port" shapes.
 
 const fs = require('fs');
+const path = require('path');
 const { createStubEmbedder } = require('./stubEmbedder');
 const { chunkFile } = require('./chunker');
 const { VectorStore } = require('./vectorStore');
+const { getFileSymbols } = require('../symbols');
+const { heuristicSymbols } = require('./heuristicSymbols');
 
 // Matches search.js's read cap: never embed more than this from one file.
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+// Symbol source order: caller-supplied -> ctags (when installed) -> built-in
+// heuristic extractor. The heuristic keeps chunk boundaries declaration-aligned
+// even without ctags. Runs in the worker so ctags' synchronous spawns stay off
+// the main thread.
+// TODO(tree-sitter): replace the heuristic tier with web-tree-sitter tags.scm
+// queries behind this same [{name,line,kind}] seam (see docs/semantic-search.md).
+function resolveSymbols(file, content) {
+  if (Array.isArray(file.symbols)) return file.symbols;
+  let ctags = [];
+  try { ctags = getFileSymbols(file.path, file.mtimeMs); } catch { ctags = []; }
+  if (ctags.length) return ctags;
+  try { return heuristicSymbols(content, path.extname(file.path)); } catch { return []; }
+}
 
 let store = null;
 let embedder = null;
@@ -97,7 +114,7 @@ async function handleEmbedFiles(files = [], force = false) {
         path: f.path,
         relPath: f.relPath,
         content,
-        symbols: f.symbols,
+        symbols: resolveSymbols(f, content),
       });
 
       if (chunks.length === 0) {

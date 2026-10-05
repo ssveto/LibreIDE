@@ -4,5 +4,8 @@
   "bytes": 34014426,
   "sha256": "6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4",
   "url": "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/onnx/model_quantized.onnx",
-  "_comment": "INT8 quantized bge-small-en-v1.5 (~34 MB) is the single default model. `url` is pinned to an immutable commit so `sha256` stays valid. Keep `id` in sync with DEFAULT_MODEL.id in main/embed/model.js (renaming it forces a vector-store rebuild). Never commit model weights themselves."
+  "tokenizerBytes": 711396,
+  "tokenizerSha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+  "tokenizerUrl": "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/tokenizer.json",
+  "_comment": "INT8 quantized bge-small-en-v1.5 (~34 MB) is the single default model, plus its `tokenizer.json` (~695 KB) for real tokenization. `url`/`tokenizerUrl` are pinned to an immutable commit so the checksums stay valid. Keep `id` in sync with DEFAULT_MODEL.id in main/embed/model.js (renaming it forces a vector-store rebuild). Never commit model weights themselves."
 }

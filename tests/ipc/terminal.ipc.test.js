@@ -4,7 +4,7 @@ import { launchMain } from './helpers/harness.mjs';
 import { makeWorkspace, rm } from './helpers/fixtures.mjs';
 
 // All commands here are local shell builtins/utilities (`printf`, `sleep`). No
-// network access, no chat services: the harness boots main.js with AIDE_TEST=1.
+// network access, no chat services: the harness boots main.js with LIBREIDE_TEST=1.
 let app = null;
 let ws = null;
 

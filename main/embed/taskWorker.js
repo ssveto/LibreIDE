@@ -74,7 +74,7 @@ class ThreadTaskWorker extends TaskWorkerBase {
 }
 
 class UtilityTaskWorker extends TaskWorkerBase {
-  constructor({ modulePath = DEFAULT_WORKER_MODULE, serviceName = 'aide-embed' } = {}) {
+  constructor({ modulePath = DEFAULT_WORKER_MODULE, serviceName = 'libreide-embed' } = {}) {
     super('utility');
     let utilityProcess = null;
     try { utilityProcess = require('electron').utilityProcess; } catch { utilityProcess = null; }

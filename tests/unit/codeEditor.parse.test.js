@@ -71,7 +71,7 @@ describe('parseEdits', () => {
       'ACTION: REPLACE ALL IN SOURCES',
       'INCLUDE: ui/*.html, main.js',
       '<<<<<<< SEARCH',
-      '\\bAide\\b',
+      '\\bLibreIDE\\b',
       '=======',
       'WebChat Libre',
       '>>>>>>> REPLACE REGEX ALL',
@@ -81,7 +81,7 @@ describe('parseEdits', () => {
     expect(edits[0]).toMatchObject({
       action: 'replace-in-sources',
       include: ['ui/*.html', 'main.js'],
-      oldText: '\\bAide\\b',
+      oldText: '\\bLibreIDE\\b',
       newText: 'WebChat Libre',
     });
     expect(edits[0].policy).toMatchObject({ regex: true, all: true });

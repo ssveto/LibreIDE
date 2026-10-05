@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   getIndexSize: () => ipcRenderer.invoke('get-index-size'),
   listIndexedFiles: () => ipcRenderer.invoke('list-indexed-files'),
   searchContents: (opts) => ipcRenderer.invoke('search-contents', opts),
+  searchFiles: (query) => ipcRenderer.invoke('search-files', query),
   buildContextPack: (opts) => ipcRenderer.invoke('build-context-pack', opts),
   formatContextPack: (payload) => ipcRenderer.invoke('format-context-pack', payload),
   checkPackStale: (payload) => ipcRenderer.invoke('context-pack-stale', payload),
@@ -40,6 +41,26 @@ contextBridge.exposeInMainWorld('api', {
   getActiveServiceSetting: () => ipcRenderer.invoke('get-active-service-setting'),
   getActiveService: () => ipcRenderer.invoke('get-active-service'),
 
+  // Home + browser-style tabs
+  listTabs: () => ipcRenderer.invoke('tabs-list'),
+  openHome: () => ipcRenderer.invoke('open-home'),
+  createTab: (service) => ipcRenderer.invoke('tab-create', { service }),
+  activateTab: (id) => ipcRenderer.invoke('tab-activate', id),
+  closeTab: (id) => ipcRenderer.invoke('tab-close', id),
+  onTabsUpdated: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on('tabs-updated', h);
+    return () => ipcRenderer.removeListener('tabs-updated', h);
+  },
+  getTabHistory: () => ipcRenderer.invoke('get-tab-history'),
+  onTabHistoryUpdated: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on('tab-history-updated', h);
+    return () => ipcRenderer.removeListener('tab-history-updated', h);
+  },
+  routePrompt: (payload) => ipcRenderer.invoke('route-prompt', payload || {}),
+  submitPrompt: (payload) => ipcRenderer.invoke('submit-prompt', payload || {}),
+
   // Quick bar: new chat + recent conversations
   getRecentConversations: (service) =>
     ipcRenderer.invoke('get-recent-conversations', service),
@@ -56,6 +77,38 @@ contextBridge.exposeInMainWorld('api', {
   setSidePanelVisible: (visible) => ipcRenderer.invoke('set-side-panel-visible', visible),
   setSidePanelWidth: (width, persist = true) => ipcRenderer.invoke('set-side-panel-width', width, persist),
   getSidePanelWidth: () => ipcRenderer.invoke('get-side-panel-width'),
+
+  // Terminal overlay (the toolbar button opens/toggles it)
+  toggleTerminal: () => ipcRenderer.invoke('terminal-toggle'),
+  setTerminalOpen: (open) => ipcRenderer.invoke('terminal-set-open', Boolean(open)),
+  getTerminalState: () => ipcRenderer.invoke('terminal-get-state'),
+  onTerminalOpenChanged: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on('terminal-open-changed', h);
+    return () => ipcRenderer.removeListener('terminal-open-changed', h);
+  },
+
+  // Detached code editor window
+  editorPopout: (state) => ipcRenderer.invoke('editor-popout', state),
+  editorOpenFile: (filePath, line) => ipcRenderer.invoke('editor-open-file', filePath, line),
+  editorDockAck: () => ipcRenderer.invoke('editor-dock-ack'),
+  focusEditorWindow: () => ipcRenderer.invoke('editor-focus'),
+  getEditorState: () => ipcRenderer.invoke('editor-state'),
+  onEditorPopoutAck: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on('editor-popout-ack', h);
+    return () => ipcRenderer.removeListener('editor-popout-ack', h);
+  },
+  onEditorReattach: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on('editor-reattach', h);
+    return () => ipcRenderer.removeListener('editor-reattach', h);
+  },
+  onEditorClosed: (cb) => {
+    const h = () => cb();
+    ipcRenderer.on('editor-closed', h);
+    return () => ipcRenderer.removeListener('editor-closed', h);
+  },
 
   // Edit-mode state
   setEditMode: (on) => ipcRenderer.invoke('set-edit-mode', on),
@@ -98,6 +151,15 @@ autofillActive: () => ipcRenderer.invoke('autofill-active'),
   getRefinePrompts: () => ipcRenderer.invoke('get-refine-prompts'),
   setRefinePrompts: (on) => ipcRenderer.invoke('set-refine-prompts', on),
 
+  // Opt-in response watcher (notify when a finished reply is ready to review)
+  getWatchResponses: () => ipcRenderer.invoke('get-watch-responses'),
+  setWatchResponses: (on) => ipcRenderer.invoke('set-watch-responses', on),
+  onChatResponseDetected: (cb) => {
+    const h = (_e, payload) => cb(payload);
+    ipcRenderer.on('chat-response-detected', h);
+    return () => ipcRenderer.removeListener('chat-response-detected', h);
+  },
+
   // Semantic search
   getSemanticEnabled: () => ipcRenderer.invoke('get-semantic-enabled'),
   setSemanticEnabled: (on) => ipcRenderer.invoke('set-semantic-enabled', on),
@@ -113,7 +175,8 @@ autofillActive: () => ipcRenderer.invoke('autofill-active'),
     ipcRenderer.on('semantic-status', h);
     return () => ipcRenderer.removeListener('semantic-status', h);
   },
-  insertIntoChat: (text) => ipcRenderer.invoke('insert-into-chat', text),
+  insertIntoChat: (payload) => ipcRenderer.invoke('insert-into-chat', payload),
+  formatForChat: (payload) => ipcRenderer.invoke('format-for-chat', payload),
   previewEdits: (raw) => ipcRenderer.invoke('preview-edits', raw),
-  applyEditsFromText: (raw) => ipcRenderer.invoke('apply-edits-from-text', raw),
+  applyEditsFromText: (payload) => ipcRenderer.invoke('apply-edits-from-text', payload),
 });

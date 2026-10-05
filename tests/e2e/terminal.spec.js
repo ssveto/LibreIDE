@@ -3,7 +3,7 @@ const { launchApp } = require('./helpers/app.cjs');
 
 // The terminal is a native WebContentsView layered above the chat views, so it
 // shows up as its own window/page. Everything here is hermetic: the app runs
-// with AIDE_TEST=1 (local chat fixtures, no network) and commands are local
+// with LIBREIDE_TEST=1 (local chat fixtures, no network) and commands are local
 // shell builtins (`printf`), never network calls.
 async function terminalWindow(app, timeout = 15000) {
   const deadline = Date.now() + timeout;
@@ -25,6 +25,7 @@ test.describe('terminal overlay', () => {
 
   test('runs a local command without resizing the chat view', async () => {
     ctx = await launchApp();
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
     const before = (await ctx.state()).bounds.deepseek;
 
     const term = await terminalWindow(ctx.app);
@@ -34,6 +35,9 @@ test.describe('terminal overlay', () => {
 
     await term.click('#fab');
     await expect.poll(async () => (await ctx.state()).terminalOpen).toBe(true);
+    // The toggle now reads "terminal" and floats above the panel with a caret.
+    await expect(term.locator('#fab')).toContainText('terminal');
+    await expect(term.locator('#fab .term-toggle-caret')).toBeVisible();
 
     // Expanding must overlay the chat, not reflow it.
     expect((await ctx.state()).bounds.deepseek).toEqual(before);
@@ -46,8 +50,24 @@ test.describe('terminal overlay', () => {
     await expect.poll(() => term.textContent('#output'), { timeout: 8000 })
       .toContain('exit 0');
 
-    await term.click('#collapseBtn');
+    await term.click('#fab');
     await expect.poll(async () => (await ctx.state()).terminalOpen).toBe(false);
     expect((await ctx.state()).bounds.deepseek).toEqual(before);
+  });
+
+  // The floating pill lives inside the terminal's own native view, which some
+  // Wayland compositors don't deliver clicks to. The toolbar button lives in the
+  // base renderer, so it must always toggle the overlay.
+  test('toolbar Terminal button toggles the overlay', async () => {
+    ctx = await launchApp({ service: false });
+    await ctx.window.waitForSelector('#terminalBtn');
+
+    await ctx.window.click('#terminalBtn');
+    await expect.poll(async () => (await ctx.state()).terminalOpen).toBe(true);
+    await expect(ctx.window.locator('#terminalBtn')).toHaveClass(/active/);
+
+    await ctx.window.click('#terminalBtn');
+    await expect.poll(async () => (await ctx.state()).terminalOpen).toBe(false);
+    await expect(ctx.window.locator('#terminalBtn')).not.toHaveClass(/active/);
   });
 });

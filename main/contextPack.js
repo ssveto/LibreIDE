@@ -43,8 +43,8 @@ const { tuningNumber } = require('./embed/tuning');
 
 // A semantic RRF score is compared against a fixed reference so a strong
 // meaning-based match can nudge an item's value up to (at most) this factor.
-const MAX_SEMANTIC_BOOST = tuningNumber('AIDE_SEMANTIC_BOOST', 'maxSemanticBoost', 1.35, { min: 1, max: 5 });
-const RRF_REFERENCE = tuningNumber('AIDE_RRF_REFERENCE', 'rrfReference', 1 / 30, { min: 0, max: 1 });
+const MAX_SEMANTIC_BOOST = tuningNumber('LIBREIDE_SEMANTIC_BOOST', 'maxSemanticBoost', 1.35, { min: 1, max: 5 });
+const RRF_REFERENCE = tuningNumber('LIBREIDE_RRF_REFERENCE', 'rrfReference', 1 / 30, { min: 0, max: 1 });
 
 // Ranking weights per item kind. The query's own definition first, then the
 // enclosing declaration, then call sites, then imported symbols, then a bare
@@ -118,6 +118,28 @@ function classifySemanticHit(hit) {
   return 'window';
 }
 
+function snippetForFused(f) {
+  const sn = f && f.snippet;
+  const startLine = Number(sn && sn.startLine);
+  if (Number.isFinite(startLine) && startLine > 0) {
+    const endLine = Number(sn.endLine);
+    return {
+      startLine,
+      endLine: Number.isFinite(endLine) && endLine >= startLine ? endLine : startLine,
+      heuristic: sn.heuristic || 'semantic',
+      language: sn.language || 'text',
+      imports: typeof sn.imports === 'string' ? sn.imports : '',
+    };
+  }
+  return {
+    startLine: f.startLine,
+    endLine: f.endLine || f.startLine,
+    heuristic: 'semantic',
+    language: 'text',
+    imports: '',
+  };
+}
+
 function semanticHitsFromFused(fused) {
   return (Array.isArray(fused) ? fused : [])
     .filter((f) => f && typeof f.startLine === 'number')
@@ -131,13 +153,11 @@ function semanticHitsFromFused(fused) {
       semanticKind: f.kind || null,
       semanticSymbol: f.symbol || null,
       semanticScore: f.score || 0,
-      snippet: {
-        startLine: f.startLine,
-        endLine: f.endLine || f.startLine,
-        heuristic: 'semantic',
-        language: 'text',
-        imports: '',
-      },
+      // A fused entry carries either the original lexical snippet (a hit
+      // collapsed onto a chunk) or just a chunk range (a genuine semantic hit).
+      // Prefer the real enclosing-declaration snippet so fusion does not discard
+      // the context the lexical path already resolved.
+      snippet: snippetForFused(f),
     }));
 }
 
@@ -154,16 +174,24 @@ function lexicalGapHits(fused, scanHits) {
     const line = Number(h.line);
     if (!key || !Number.isFinite(line)) continue;
     if (covered.has(`${key}:${line}`)) continue;
+    // searchWorkspace already computed the enclosing-declaration snippet; keep
+    // it rather than collapsing the hit to a single line. Only synthesize a
+    // one-line window when no usable snippet is available.
+    const sn = h.snippet;
+    const snStart = Number(sn && sn.startLine);
+    const snippet = Number.isFinite(snStart) && snStart > 0
+      ? sn
+      : {
+          startLine: line,
+          endLine: line,
+          heuristic: 'semantic-gap',
+          language: 'text',
+          imports: '',
+        };
     out.push({
       ...h,
       origin: 'semantic-gap',
-      snippet: {
-        startLine: line,
-        endLine: line,
-        heuristic: 'semantic-gap',
-        language: 'text',
-        imports: '',
-      },
+      snippet,
     });
   }
   return out;
@@ -183,8 +211,8 @@ function lexicalGapHits(fused, scanHits) {
 // Defaults were tuned with `bench:tune` on the repo's own sources with
 // bge-small-en-v1.5 (see bench/README.md). They are model-dependent; override
 // with the env vars below.
-const MIN_SEMANTIC_SCORE = tuningNumber('AIDE_SEMANTIC_MIN', 'minSemanticScore', 0.35);   // absolute: drop near-orthogonal matches
-const SEMANTIC_REL_MARGIN = tuningNumber('AIDE_SEMANTIC_MARGIN', 'semanticRelMargin', 0.90);  // relative: keep scores >= top * margin
+const MIN_SEMANTIC_SCORE = tuningNumber('LIBREIDE_SEMANTIC_MIN', 'minSemanticScore', 0.35);   // absolute: drop near-orthogonal matches
+const SEMANTIC_REL_MARGIN = tuningNumber('LIBREIDE_SEMANTIC_MARGIN', 'semanticRelMargin', 0.90);  // relative: keep scores >= top * margin
 
 // Relative importance of each retrieval list in the fusion. Lexical hits are
 // exact-text evidence and are trusted more; a real sentence model's cosine
@@ -192,8 +220,8 @@ const SEMANTIC_REL_MARGIN = tuningNumber('AIDE_SEMANTIC_MARGIN', 'semanticRelMar
 // semantically-similar neighbours. Semantic-only results still surface (they are
 // the only signal when lexical finds nothing), but they cannot override a
 // strong lexical hit.
-const LEXICAL_WEIGHT = tuningNumber('AIDE_LEXICAL_WEIGHT', 'lexicalWeight', 0.7);
-const SEMANTIC_WEIGHT = tuningNumber('AIDE_SEMANTIC_WEIGHT', 'semanticWeight', 0.3);
+const LEXICAL_WEIGHT = tuningNumber('LIBREIDE_LEXICAL_WEIGHT', 'lexicalWeight', 0.7);
+const SEMANTIC_WEIGHT = tuningNumber('LIBREIDE_SEMANTIC_WEIGHT', 'semanticWeight', 0.3);
 
 function fuseSemantic({
   scan = null,

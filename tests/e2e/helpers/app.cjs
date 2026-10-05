@@ -7,7 +7,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const ELECTRON_BIN = require('electron');
 
 function makeWorkspace() {
-  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-e2e-ws-'));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-e2e-ws-'));
   fs.writeFileSync(path.join(ws, 'alpha.js'), 'export const needle = 1;\nconst keep = true;\n');
   fs.writeFileSync(path.join(ws, 'notes.md'), '# Notes\n\nneedle in a haystack\n');
   fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
@@ -28,18 +28,18 @@ async function firstRendererWindow(app, timeout = 15000) {
 }
 
 async function launchApp(opts = {}) {
-  const userData = opts.userData || fs.mkdtempSync(path.join(os.tmpdir(), 'aide-e2e-user-'));
+  const userData = opts.userData || fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-e2e-user-'));
   const workspace = opts.workspace || makeWorkspace();
 
   const app = await electron.launch({
     args: launchArgs(),
     env: {
       ...process.env,
-      AIDE_TEST: '1',
-      AIDE_USER_DATA_DIR: userData,
+      LIBREIDE_TEST: '1',
+      LIBREIDE_USER_DATA_DIR: userData,
       // Hermetic embeddings: deterministic stub, thread transport.
-      AIDE_EMBEDDER: opts.embedder || 'stub',
-      AIDE_WORKER: opts.worker || 'thread',
+      LIBREIDE_EMBEDDER: opts.embedder || 'stub',
+      LIBREIDE_WORKER: opts.worker || 'thread',
     },
   });
 
@@ -57,6 +57,18 @@ async function launchApp(opts = {}) {
     throw err;
   }
 
+  // The app now opens a Home tab on launch; most specs want a chat view, so the
+  // launcher opens one by default (pass `service: false` for the Home-only case).
+  const initialService = opts.service === undefined ? 'deepseek' : opts.service;
+  if (initialService) {
+    await window.evaluate((s) => window.api.createTab(s), initialService);
+    await window.waitForFunction(
+      () => window.api.listTabs().then((r) => (r.tabs || []).some((t) => t.active && t.kind === 'chat')),
+      null,
+      { timeout: 10000 }
+    );
+  }
+
   const info = {
     app,
     window,
@@ -64,18 +76,23 @@ async function launchApp(opts = {}) {
     workspace,
     ownsWorkspace: !opts.workspace,
 
-    state: () => app.evaluate(() => global.__aideTestHooks.state()),
+    state: () => app.evaluate(() => global.__libreideTestHooks.state()),
     recordNavigation: (service, url) =>
       app.evaluate(
-        (_e, [s, u]) => global.__aideTestHooks.recordNavigation(s, u),
+        (_e, [s, u]) => global.__libreideTestHooks.recordNavigation(s, u),
         [service, url]
       ),
+    openService: (service) =>
+      window.evaluate((s) => window.api.createTab(s), service),
+    openHome: () => window.evaluate(() => window.api.openHome()),
+    listTabs: () => window.evaluate(() => window.api.listTabs()),
+    closeTab: (id) => window.evaluate((i) => window.api.closeTab(i), id),
     evalChat: (service, expr) =>
-      app.evaluate((_e, [s, x]) => global.__aideTestHooks.evalChat(s, x), [service, expr]),
+      app.evaluate((_e, [s, x]) => global.__libreideTestHooks.evalChat(s, x), [service, expr]),
     attach: (service, filePath) =>
-      app.evaluate((_e, [s, f]) => global.__aideTestHooks.attach(s, f), [service, filePath]),
+      app.evaluate((_e, [s, f]) => global.__libreideTestHooks.attach(s, f), [service, filePath]),
     resize: (width, height) =>
-      app.evaluate((_e, [w, h]) => global.__aideTestHooks.resize(w, h), [width, height]),
+      app.evaluate((_e, [w, h]) => global.__libreideTestHooks.resize(w, h), [width, height]),
     setOpenDialog: (filePaths) =>
       app.evaluate(({ dialog }, paths) => {
         dialog.showOpenDialog = async () => ({
@@ -121,7 +138,7 @@ function spawnSecondInstance(userData, timeout = 10000) {
   const { spawn } = require('node:child_process');
   return new Promise((resolve, reject) => {
     const child = spawn(ELECTRON_BIN, launchArgs(), {
-      env: { ...process.env, AIDE_TEST: '1', AIDE_USER_DATA_DIR: userData },
+      env: { ...process.env, LIBREIDE_TEST: '1', LIBREIDE_USER_DATA_DIR: userData },
       stdio: 'ignore',
     });
     const timer = setTimeout(() => {

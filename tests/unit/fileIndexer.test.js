@@ -71,10 +71,19 @@ describe('FileIndexer: ignore patterns are path-segment bounded', () => {
     expect(rels).toEqual(['src/app.js']);
   });
 
-  it('ignores Aide restore points', async () => {
+  it('ignores LibreIDE restore points', async () => {
     makeWs();
     write('src/app.js');
-    write('src/app.js.Aide-1234.bak');
+    write('src/app.js.libreIDE-1234.bak');
+    const idx = await build();
+    expect(idx.index.map((f) => f.relPath)).toEqual(['src/app.js']);
+  });
+
+  it('ignores the .libreide backup directory', async () => {
+    makeWs();
+    write('src/app.js');
+    write('.libreide/backups/src/app.js.libreIDE-1234.bak');
+    write('.libreide/notes.txt');
     const idx = await build();
     expect(idx.index.map((f) => f.relPath)).toEqual(['src/app.js']);
   });

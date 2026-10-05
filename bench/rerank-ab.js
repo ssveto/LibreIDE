@@ -74,8 +74,8 @@ function materialize(dir) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-rr-store-'));
-  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-rr-ws-'));
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-rr-store-'));
+  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-rr-ws-'));
 
   try {
     let cases; let roots;
@@ -100,7 +100,7 @@ async function main() {
     let usedReal = false;
     if (args.embedder === 'real') {
       if (!modelModule.isOrtAvailable()) throw new Error('onnxruntime-node not installed');
-      const userData = args.userData || path.join(os.homedir(), '.config', 'freeAI');
+      const userData = args.userData || path.join(os.homedir(), '.config', 'LibreIDE');
       modelPath = args.model || modelModule.resolveEffectiveModelPath(userData);
       if (!modelPath || !fs.existsSync(modelPath)) throw new Error('no model file (use --model)');
       const tok = args.tokenizer || path.join(path.dirname(modelPath), modelModule.DEFAULT_TOKENIZER_FILE);

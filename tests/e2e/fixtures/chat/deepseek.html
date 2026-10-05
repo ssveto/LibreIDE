@@ -8,6 +8,7 @@
 <body>
   <div id="composer" contenteditable="true" role="textbox" aria-label="Message"> </div>
   <input id="file" type="file" multiple />
+  <div id="messages"></div>
   <div id="login">
     <input id="login-email" type="email" autocomplete="username" />
     <input id="login-pass" type="password" autocomplete="current-password" />
@@ -36,6 +37,23 @@
       if (login) login.remove();
       document.body.setAttribute('data-logged-in', '1');
     });
+  </script>
+  <script>
+    // Test surface for the opt-in response watcher: writes a complete assistant
+    // reply into the DOM. The watcher's MutationObserver sees the mutation and
+    // signals after its quiet window.
+    window.__streamAssistant = function (text) {
+      var host = document.getElementById('messages');
+      var node = host.querySelector('[data-message-author-role="assistant"]');
+      if (!node) {
+        node = document.createElement('div');
+        node.setAttribute('data-message-author-role', 'assistant');
+        node.className = 'assistant markdown';
+        host.appendChild(node);
+      }
+      node.textContent = text;
+      return node.textContent.length;
+    };
   </script>
 </body>
 </html>

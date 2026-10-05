@@ -9,8 +9,9 @@ const { resolveMatches } = require('./codeEditor');
 const DEFAULT_EXCLUDES = [
   /(^|\/)node_modules(\/|$)/,
   /(^|\/)\.git(\/|$)/,
+  /(^|\/)\.libreide(\/|$)/,
   /(^|\/)tests?(\/|$)/,
-  /\.Aide-\d+[^/]*\.bak$/,
+  /\.libreIDE-\d+[^/]*\.bak$/,
 ];
 
 // Translate a small, dependency-free glob (`*`, `**`, `?`) into a RegExp that

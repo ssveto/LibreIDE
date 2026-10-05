@@ -27,6 +27,48 @@ const MATCH_TIERS = ['exact', 'whitespace'];
 // rewrite an unbounded number of sites without a narrower SEARCH or scope.
 const MAX_REPLACE_ALL = 2000;
 
+// Largest original/updated pair embedded in a `previewEdits` result for the
+// interactive merge view. Larger files fall back to the text diff so the
+// renderer never has to hold a huge CodeMirror document.
+const MAX_PREVIEW_EMBED_BYTES = 256 * 1024;
+
+// Restore points live under `<workspace>/.libreide/backups/` when the target is
+// inside a known workspace, keeping the user's tree (and `git status`) clean.
+// The `.libreIDE-*.bak` filename suffix is preserved so the indexer/search
+// exclusions that match on it keep working. When no workspace contains the
+// path (unit tests, stray absolute paths), fall back to colocating the backup.
+const BACKUP_DIR = '.libreide';
+const BACKUP_SUBDIR = 'backups';
+
+function backupLocation(absPath, workspaces = []) {
+  const abs = path.resolve(absPath);
+  for (const ws of workspaces || []) {
+    const wsAbs = path.resolve(ws);
+    const rel = path.relative(wsAbs, abs);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return {
+        dir: path.join(wsAbs, BACKUP_DIR, BACKUP_SUBDIR, path.dirname(rel)),
+        base: path.basename(rel),
+      };
+    }
+  }
+  return null;
+}
+
+function writeBackup(absPath, content, stamp, seq, workspaces = []) {
+  const loc = backupLocation(absPath, workspaces);
+  if (!loc) {
+    const bakPath = `${absPath}.libreIDE-${stamp}-${seq}.bak`;
+    fs.writeFileSync(bakPath, content, 'utf8');
+    return bakPath;
+  }
+  fs.mkdirSync(loc.dir, { recursive: true });
+  const bakPath = path.join(loc.dir, `${loc.base}.libreIDE-${stamp}-${seq}.bak`);
+  fs.writeFileSync(bakPath, content, 'utf8');
+  return bakPath;
+}
+
+
 function normalizeEol(s) {
   return String(s).replace(/\r\n/g, '\n');
 }
@@ -516,7 +558,7 @@ function applyOps(content, ops) {
 
 // Apply one validated edit. Does not re-validate; callers pass the result of
 // validateEdits so preview and apply agree on the match.
-function applyOne(e) {
+function applyOne(e, workspaces = []) {
   if (e.error || !e.absPath) {
     return { file: e.file, ok: false, error: e.error || 'Invalid edit', action: e.action };
   }
@@ -531,15 +573,13 @@ function applyOne(e) {
 
     if (e.action === 'delete-file') {
       const content = fs.readFileSync(e.absPath, 'utf8');
-      const bakPath = `${e.absPath}.Aide-${stamp}-${++backupSeq}.bak`;
-      fs.writeFileSync(bakPath, content, 'utf8');
+      const bakPath = writeBackup(e.absPath, content, stamp, ++backupSeq, workspaces);
       fs.rmSync(e.absPath);
       return { file: e.file, absPath: e.absPath, ok: true, action: 'delete-file', bakPath };
     }
 
     const content = fs.readFileSync(e.absPath, 'utf8');
-    const bakPath = `${e.absPath}.Aide-${stamp}-${++backupSeq}.bak`;
-    fs.writeFileSync(bakPath, content, 'utf8');
+    const bakPath = writeBackup(e.absPath, content, stamp, ++backupSeq, workspaces);
 
     const updated = applyOps(content, e.ops);
     fs.writeFileSync(e.absPath, updated, 'utf8');
@@ -556,17 +596,55 @@ function applyOne(e) {
   }
 }
 
+// Apply a caller-supplied final document for a validated edit (the user edited
+// the proposal in the merge view). The edit must already be validated so
+// `absPath` is workspace-confined. `delete-file` with content becomes a write
+// of that content; `create` writes it without a backup (nothing existed).
+function applyContentOverride(e, content, workspaces = []) {
+  if (e.error || !e.absPath) {
+    return { file: e.file, ok: false, error: e.error || 'Invalid edit', action: e.action };
+  }
+  try {
+    if (e.action === 'create') {
+      fs.mkdirSync(path.dirname(e.absPath), { recursive: true });
+      fs.writeFileSync(e.absPath, normalizeEol(content), 'utf8');
+      return { file: e.file, absPath: e.absPath, ok: true, action: 'create', edited: true };
+    }
+
+    const existed = fs.existsSync(e.absPath);
+    const existing = existed ? fs.readFileSync(e.absPath, 'utf8') : '';
+    const bakPath = existed
+      ? writeBackup(e.absPath, existing, Date.now(), ++backupSeq, workspaces)
+      : null;
+    fs.mkdirSync(path.dirname(e.absPath), { recursive: true });
+    fs.writeFileSync(e.absPath, normalizeEol(content), 'utf8');
+    return {
+      file: e.file,
+      absPath: e.absPath,
+      ok: true,
+      action: e.action,
+      edited: true,
+      bakPath,
+    };
+  } catch (err) {
+    return { file: e.file, absPath: e.absPath, ok: false, error: err.message, action: e.action };
+  }
+}
+
 // Apply a validated batch. Blocks are independent: the failure of one does not
 // abort the rest. Same-file blocks are applied in order against the live file,
 // so a block whose SEARCH was already consumed by an earlier block fails on its
 // own rather than corrupting the file.
-function applyEdits(validatedEdits) {
-  return validatedEdits.map((e) => applyOne(e));
+function applyEdits(validatedEdits, workspaces = []) {
+  return validatedEdits.map((e) => applyOne(e, workspaces));
 }
 
 // Produce a unified-diff preview for a validated batch without touching disk.
 // Same-file blocks are folded into one hunk list. Returns one entry per edit
-// (invalidation is per-block) plus an aggregate summary.
+// (invalidation is per-block) plus an aggregate summary. Valid previews also
+// carry `original`/`updated` so the renderer can mount an interactive
+// CodeMirror merge view; files over `MAX_PREVIEW_EMBED_BYTES` omit them and set
+// `mergeDisabled` so the caller can show the text diff and an explanatory badge.
 function previewEdits(validatedEdits) {
   const previews = validatedEdits.map((e, index) => {
     const base = {
@@ -580,20 +658,30 @@ function previewEdits(validatedEdits) {
       return { ...base, ok: false, error: e.error || 'Invalid edit', diff: null };
     }
     try {
+      let original;
+      let updated;
       if (e.action === 'create') {
-        return {
-          ...base,
-          ok: true,
-          diff: diffStrings('', normalizeEol(e.newText), e.file),
-        };
+        original = '';
+        updated = normalizeEol(e.newText);
+      } else if (e.action === 'delete-file') {
+        original = normalizeEol(fs.readFileSync(e.absPath, 'utf8'));
+        updated = '';
+      } else {
+        original = normalizeEol(fs.readFileSync(e.absPath, 'utf8'));
+        updated = applyOps(original, e.ops);
       }
-      if (e.action === 'delete-file') {
-        const content = normalizeEol(fs.readFileSync(e.absPath, 'utf8'));
-        return { ...base, ok: true, diff: diffStrings(content, '', e.file) };
+
+      const out = { ...base, ok: true, diff: diffStrings(original, updated, e.file) };
+      if (
+        Buffer.byteLength(original, 'utf8') <= MAX_PREVIEW_EMBED_BYTES &&
+        Buffer.byteLength(updated, 'utf8') <= MAX_PREVIEW_EMBED_BYTES
+      ) {
+        out.original = original;
+        out.updated = updated;
+      } else {
+        out.mergeDisabled = true;
       }
-      const content = fs.readFileSync(e.absPath, 'utf8');
-      const updated = applyOps(content, e.ops);
-      return { ...base, ok: true, diff: diffStrings(content, updated, e.file) };
+      return out;
     } catch (err) {
       return { ...base, ok: false, error: err.message, diff: null };
     }
@@ -697,7 +785,7 @@ INCLUDE: ui/*.html, main.js, package.json
 =======
 NewName
 >>>>>>> REPLACE REGEX ALL
-INCLUDE is an optional comma-separated glob list; omit it to search every indexed file. tests/, node_modules/, .git/ and .Aide-*.bak restore points are skipped by default.`;
+INCLUDE is an optional comma-separated glob list; omit it to search every indexed file. tests/, node_modules/, .git/ and .libreIDE-*.bak restore points are skipped by default.`;
 
 // Closing reminder appended after the file/context blocks. Repeating the output
 // contract last exploits recency bias; `notes` (from refinePrompt) add task
@@ -802,6 +890,7 @@ module.exports = {
   SOURCE_RENAME_RE,
   MATCH_TIERS,
   MAX_REPLACE_ALL,
+  MAX_PREVIEW_EMBED_BYTES,
   DEFAULT_EDIT_PROMPT,
   countOccurrences,
   parseMatchPolicy,
@@ -817,6 +906,7 @@ module.exports = {
   validateEdit,
   validateEdits,
   applyOne,
+  applyContentOverride,
   applyEdits,
   previewEdits,
   diffStrings,

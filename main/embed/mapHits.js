@@ -83,6 +83,10 @@ function rankLexicalHits(hits = [], index) {
         startLine: range ? range.startLine : line,
         endLine: range ? range.endLine : line,
         text: hit.text || '',
+        // Keep the enclosing-declaration snippet computed by searchWorkspace.
+        // Without it a hit that maps to no retrieved semantic chunk degrades to
+        // a one-line window once fusion rebuilds its synthetic snippet.
+        snippet: hit.snippet || null,
         hitCount: 1,
         rank,
       });

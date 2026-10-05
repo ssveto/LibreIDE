@@ -16,21 +16,54 @@ const IGNORE_GLOBS = [
   '!dist/**', '!build/**', '!out/**', '!.next/**', '!.nuxt/**',
   '!coverage/**', '!.cache/**', '!.vscode/**', '!.idea/**',
   '!__pycache__/**', '!.pytest_cache/**', '!.mypy_cache/**',
-  '!.ruff_cache/**', '!.gradle/**', '!target/debug/**', '!target/release/**',
-  '!**/*.Aide-*.bak',
+  '!.ruff_cache/**', '!.gradle/**', '!.libreide/**', '!target/debug/**', '!target/release/**',
+  '!**/*.libreIDE-*.bak',
 ];
 
 let rgAvailable = null;
+let rgPathCache = null;
+
+// Resolve which `rg` to run: an explicit override, a binary bundled under
+// `extraResources` (process.resourcesPath/rg/<platform>-<arch>/), or `rg` from
+// PATH. Kept pure/injectable so it is unit-testable without Electron.
+function resolveRipgrepPath({
+  env = process.env,
+  resourcesPath = process.resourcesPath || null,
+  existsSync = fs.existsSync,
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  const override = env && env.LIBREIDE_RG;
+  if (override) return String(override);
+
+  if (resourcesPath) {
+    const exe = platform === 'win32' ? 'rg.exe' : 'rg';
+    const bundled = path.join(resourcesPath, 'rg', `${platform}-${arch}`, exe);
+    if (existsSync(bundled)) return bundled;
+  }
+  return 'rg';
+}
+
+function ripgrepPath() {
+  if (rgPathCache === null) rgPathCache = resolveRipgrepPath();
+  return rgPathCache;
+}
 
 function isRipgrepAvailable() {
   if (rgAvailable !== null) return rgAvailable;
   try {
-    const r = spawnSync('rg', ['--version'], { stdio: 'ignore' });
+    const r = spawnSync(ripgrepPath(), ['--version'], { stdio: 'ignore' });
     rgAvailable = r.status === 0;
   } catch {
     rgAvailable = false;
   }
   return rgAvailable;
+}
+
+// Test seam: clear the memoized path/availability between cases.
+function _resetRipgrepCache() {
+  rgAvailable = null;
+  rgPathCache = null;
 }
 
 function shellQuote(value) {
@@ -98,7 +131,7 @@ function runRipgrep(opts, roots, excludeGlobs = []) {
     const args = buildRgArgs(opts, roots, excludeGlobs);
     let child;
     try {
-      child = spawn('rg', args, { stdio: ['ignore', 'pipe', 'ignore'] });
+      child = spawn(ripgrepPath(), args, { stdio: ['ignore', 'pipe', 'ignore'] });
     } catch (err) {
       return resolve({ hits: [], error: err.message });
     }
@@ -322,7 +355,9 @@ async function searchWorkspace({ opts, roots, files, disabledPaths }) {
 module.exports = {
   searchWorkspace,
   isRipgrepAvailable,
+  resolveRipgrepPath,
   buildDisplayCommand,
   buildExcludeGlobs,
   MAX_RESULTS,
+  _resetRipgrepCache,
 };

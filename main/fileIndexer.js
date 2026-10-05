@@ -5,15 +5,15 @@ const { EventEmitter } = require('events');
 
 // Directory names are matched as path SEGMENTS (bounded by `/`), not as raw
 // substrings. A bare `/out/` would also match `layout.js`, `layout/`, or
-// `router/` — silently excluding unrelated files. `.DS_Store` and the Aide
+// `router/` — silently excluding unrelated files. `.DS_Store` and the LibreIDE
 // restore points are the only file-name patterns.
 const IGNORE_PATTERNS = [
-  /(^|\/)(node_modules|\.git|\.svn|\.hg|dist|build|out|\.next|\.nuxt|coverage|\.cache|\.vscode|\.idea|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.gradle)(\/|$)/,
+  /(^|\/)(node_modules|\.git|\.svn|\.hg|dist|build|out|\.next|\.nuxt|coverage|\.cache|\.vscode|\.idea|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.gradle|\.libreide)(\/|$)/,
   /(^|\/)target\/(debug|release)(\/|$)/,
   /(^|\/)\.DS_Store$/,
-  // Aide's own SEARCH/REPLACE restore points must never be indexed or offered
+  // LibreIDE's own SEARCH/REPLACE restore points must never be indexed or offered
   // as `/` mentions.
-  /\.Aide-[\w.-]*\.bak$/,
+  /\.libreIDE-[\w.-]*\.bak$/,
 ];
 
 const TEXT_EXTENSIONS = new Set([

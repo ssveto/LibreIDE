@@ -117,4 +117,20 @@ describe('VectorStore', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('rejects a store written by an older schema version', async () => {
+    const embedder = createStubEmbedder({ dim: 8 });
+    const store = new VectorStore({ dim: 8, modelId: embedder.id, version: 1 });
+    const [v] = await embedder.embed(['x']);
+    store.upsert('/f', 1, [chunk('f::1', 'x')], [v]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vec-ver-'));
+    const file = path.join(dir, 'index.bin');
+    try {
+      store.save(file);
+      // Even with the right model, a stale chunker schema forces a rebuild.
+      expect(VectorStore.load(file, { expectedModelId: embedder.id })).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

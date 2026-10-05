@@ -8,7 +8,7 @@ import { launchMain } from './helpers/harness.mjs';
 let app = null;
 
 function makeWorkspace() {
-  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-ws-'));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-ws-'));
   fs.mkdirSync(path.join(ws, 'sub'), { recursive: true });
   fs.writeFileSync(path.join(ws, 'a.js'), 'export const a = 1;\n');
   fs.writeFileSync(path.join(ws, 'sub', 'b.txt'), 'hello\n');
@@ -79,9 +79,9 @@ describe('IPC: save-file validation (Risk 1/5)', () => {
     const ws = makeWorkspace();
     app = await launchMain({ settings: { workspaces: [ws], activeService: 'deepseek', sidePanelWidth: null } });
 
-    const res = await app.invoke('save-file', { filePath: '/tmp/aide-escape.txt', content: 'x' });
+    const res = await app.invoke('save-file', { filePath: '/tmp/libreide-escape.txt', content: 'x' });
     expect(res.error).toBe('Path outside workspace');
-    expect(fs.existsSync('/tmp/aide-escape.txt')).toBe(false);
+    expect(fs.existsSync('/tmp/libreide-escape.txt')).toBe(false);
   });
 
   it('refuses to write when the target is a directory', async () => {

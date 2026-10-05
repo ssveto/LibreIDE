@@ -37,6 +37,8 @@ test.describe('native view / overlay coordination', () => {
 
   test('opening Search reserves a strip from the active chat view', async () => {
     ctx = await launchApp();
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
+
     const before = await settledWidth(ctx, 'deepseek');
     expect(before).toBeGreaterThan(0);
 

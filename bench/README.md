@@ -82,7 +82,7 @@ session token` etc.), which lexical scores 0% and hybrid scores 100%.
 ## Auto-tuning the floor (`bench:tune`)
 
 Real models need per-model tuning. `bench:tune` runs a grid of
-`AIDE_SEMANTIC_MIN` × `AIDE_SEMANTIC_MARGIN` (each in a fresh process) and prints
+`LIBREIDE_SEMANTIC_MIN` × `LIBREIDE_SEMANTIC_MARGIN` (each in a fresh process) and prints
 the best operating point by metric (`--metric recall|precision|mrr|f1`):
 
 ```
@@ -93,7 +93,7 @@ npm run bench:tune -- --model model.onnx --write         # persist best -> tunin
 
 `--write` saves the best `minSemanticScore` / `semanticRelMargin` into
 **`main/embed/tuning.json`**, which the app and future bench runs read
-automatically. Environment variables (`AIDE_SEMANTIC_MIN`, …) still override the
+automatically. Environment variables (`LIBREIDE_SEMANTIC_MIN`, …) still override the
 file, so ad-hoc sweeps need no edits.
 
 ## Reproducible tuning (`main/embed/tuning.json`)
@@ -103,12 +103,12 @@ precedence **env var > tuning.json > built-in default**:
 
 | key | config | env override |
 |---|---|---|
-| `minSemanticScore` | 0.35 | `AIDE_SEMANTIC_MIN` |
-| `semanticRelMargin` | 0.90 | `AIDE_SEMANTIC_MARGIN` |
-| `lexicalWeight` | 0.7 | `AIDE_LEXICAL_WEIGHT` |
-| `semanticWeight` | 0.3 | `AIDE_SEMANTIC_WEIGHT` |
-| `maxSemanticBoost` | 1.35 | `AIDE_SEMANTIC_BOOST` |
-| `rrfReference` | ≈0.0333 | `AIDE_RRF_REFERENCE` |
+| `minSemanticScore` | 0.35 | `LIBREIDE_SEMANTIC_MIN` |
+| `semanticRelMargin` | 0.90 | `LIBREIDE_SEMANTIC_MARGIN` |
+| `lexicalWeight` | 0.7 | `LIBREIDE_LEXICAL_WEIGHT` |
+| `semanticWeight` | 0.3 | `LIBREIDE_SEMANTIC_WEIGHT` |
+| `maxSemanticBoost` | 1.35 | `LIBREIDE_SEMANTIC_BOOST` |
+| `rrfReference` | ≈0.0333 | `LIBREIDE_RRF_REFERENCE` |
 | `rerankAlpha` | 0.5 | (settings: `semanticRerankAlpha`) |
 
 Values are model-specific: re-run `bench:tune --write` if you change the model.
@@ -189,7 +189,7 @@ Key lessons, now baked into the code:
    regressed keyword queries (`reciprocalRankFusion`, `extractSnippet`, …) from
    100% → 0% because a flood of semantically-similar files buried the exact
    match. Fix: lexical and semantic lists are now **weighted** in RRF
-   (`AIDE_LEXICAL_WEIGHT=0.7`, `AIDE_SEMANTIC_WEIGHT=0.3`).
+   (`LIBREIDE_LEXICAL_WEIGHT=0.7`, `LIBREIDE_SEMANTIC_WEIGHT=0.3`).
 2. **Test files pollute results.** Tests mention identifiers more than the
    implementation does, so they dominated raw lexical ranking. Fix: a modest
    **test-path penalty** in `rankAndSelect`.
@@ -237,7 +237,7 @@ separate them, which is why `fuseSemantic` uses a **relative margin**
 
 Tuning on this corpus shows a clear trade-off (real model):
 
-| `AIDE_SEMANTIC_MIN` | recall@10 | precision@10 | extra |
+| `LIBREIDE_SEMANTIC_MIN` | recall@10 | precision@10 | extra |
 |---|---|---|---|
 | 0.05 (default) | 93.8% | 24.4% | 6.25 |
 | 0.45 | 81.3% | 47.7% | 1.50 |
@@ -245,8 +245,8 @@ Tuning on this corpus shows a clear trade-off (real model):
 
 These are **model-dependent** and should be tuned per model. The defaults
 (`MIN=0.05`, `MARGIN=0.80`) are conservative; the tunables are exposed as env
-vars (`AIDE_SEMANTIC_MIN`, `AIDE_SEMANTIC_MARGIN`, `AIDE_SEMANTIC_BOOST`,
-`AIDE_RRF_REFERENCE`).
+vars (`LIBREIDE_SEMANTIC_MIN`, `LIBREIDE_SEMANTIC_MARGIN`, `LIBREIDE_SEMANTIC_BOOST`,
+`LIBREIDE_RRF_REFERENCE`).
 
 > Note: the stub "outperforms" the real model on this suite because its
 > near-binary scores are trivially clean. On a larger, more natural corpus the

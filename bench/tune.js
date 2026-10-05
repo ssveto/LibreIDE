@@ -61,8 +61,8 @@ function runOnce(args, { min, margin }) {
     encoding: 'utf8',
     env: {
       ...process.env,
-      AIDE_SEMANTIC_MIN: String(min),
-      AIDE_SEMANTIC_MARGIN: String(margin),
+      LIBREIDE_SEMANTIC_MIN: String(min),
+      LIBREIDE_SEMANTIC_MARGIN: String(margin),
     },
   });
   if (res.status !== 0) {
@@ -144,7 +144,7 @@ function main() {
     );
   }
   console.log('');
-  console.log(`Best: AIDE_SEMANTIC_MIN=${best.min} AIDE_SEMANTIC_MARGIN=${best.margin}` +
+  console.log(`Best: LIBREIDE_SEMANTIC_MIN=${best.min} LIBREIDE_SEMANTIC_MARGIN=${best.margin}` +
     `  (recall ${fmt(best.recall)}, precision ${fmt(best.precision)}, MRR ${best.mrr.toFixed(2)})`);
 
   if (args.write) {

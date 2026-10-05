@@ -40,7 +40,7 @@ describe('buildUserAgent', () => {
     expect(ua).toContain(`Chrome/${CHROME_FULL}`);
     expect(ua).toContain('Safari/537.36');
     expect(ua).not.toContain('Electron');
-    expect(ua).not.toContain('Aide');
+    expect(ua).not.toContain('LibreIDE');
   });
 });
 

@@ -23,7 +23,7 @@ import {
 let root;
 
 beforeAll(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-pack-'));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-'));
   fs.writeFileSync(
     path.join(root, 'alpha.js'),
     ['export function needle(x) {', '  return x + 1;', '}', '', 'function other() {', '  return needle(1);', '}'].join('\n')
@@ -325,7 +325,7 @@ describe('expansion (references + imports)', () => {
   let dir;
 
   beforeAll(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-pack-expand-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-expand-'));
     fs.writeFileSync(
       path.join(dir, 'main.js'),
       ["import { helper } from './lib';", '', 'export function run() {', '  return helper();', '}'].join('\n')

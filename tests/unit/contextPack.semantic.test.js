@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
+  assemblePack,
   fuseSemantic,
   semanticHitsFromFused,
   lexicalGapHits,
@@ -58,6 +62,27 @@ describe('semanticHitsFromFused', () => {
     expect(semanticHitsFromFused([{ id: 'a', relPath: 'a.js' }])).toEqual([]);
     expect(semanticHitsFromFused(null)).toEqual([]);
   });
+
+  it('prefers a carried lexical snippet over the chunk range', () => {
+    const hits = semanticHitsFromFused([
+      {
+        id: '/ws/a.js:5',
+        path: '/ws/a.js',
+        relPath: 'a.js',
+        startLine: 5,
+        endLine: 5,
+        score: 0.5,
+        snippet: { startLine: 3, endLine: 9, heuristic: 'brace', language: 'js', imports: "import x from 'x';" },
+      },
+    ]);
+    expect(hits[0].snippet).toMatchObject({
+      startLine: 3,
+      endLine: 9,
+      heuristic: 'brace',
+      language: 'js',
+    });
+    expect(hits[0].snippet.imports).toContain('import x');
+  });
 });
 
 describe('lexicalGapHits', () => {
@@ -67,7 +92,24 @@ describe('lexicalGapHits', () => {
     expect(hits).toHaveLength(1);
     expect(hits[0].line).toBe(5);
     expect(hits[0].origin).toBe('semantic-gap');
-    expect(hits[0].snippet.heuristic).toBe('semantic-gap');
+  });
+
+  it('preserves the enclosing-declaration snippet instead of collapsing to one line', () => {
+    const hit = {
+      path: '/ws/a.js',
+      relPath: 'a.js',
+      line: 5,
+      text: 'hit',
+      snippet: { startLine: 3, endLine: 9, heuristic: 'brace', language: 'js', imports: '' },
+    };
+    const hits = lexicalGapHits([{ id: '/ws/a.js:99' }], [hit]);
+    expect(hits[0].snippet).toMatchObject({ startLine: 3, endLine: 9, heuristic: 'brace', language: 'js' });
+  });
+
+  it('synthesizes a one-line window only when no snippet is available', () => {
+    const hit = { path: '/ws/a.js', relPath: 'a.js', line: 5, text: 'hit' };
+    const hits = lexicalGapHits([{ id: '/ws/a.js:99' }], [hit]);
+    expect(hits[0].snippet).toMatchObject({ startLine: 5, endLine: 5, heuristic: 'semantic-gap' });
   });
 });
 
@@ -166,5 +208,82 @@ describe('rankAndSelect semantic boost', () => {
     const sel = rankAndSelect([item({ id: 'x' })], 32 * 1024);
     expect(sel.all[0].semanticBoost).toBe(1);
     expect(typeof sel.bytes).toBe('number');
+  });
+});
+
+describe('assemblePack with semantic fusion', () => {
+  let dir;
+
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-sem-'));
+    fs.writeFileSync(
+      path.join(dir, 'target.js'),
+      [
+        'export function setHomeStatus(message, kind) {',
+        '  if (!homeStatus) return;',
+        "  homeStatus.className = 'home-status' + (kind ? ' ' + kind : '');",
+        '}',
+      ].join('\n')
+    );
+    fs.writeFileSync(path.join(dir, 'other.js'), 'export const unrelated = 1;\n');
+  });
+
+  afterAll(() => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
+
+  it('keeps the enclosing declaration for a lexical hit not covered by a semantic chunk', async () => {
+    const target = path.join(dir, 'target.js');
+    const other = path.join(dir, 'other.js');
+    const scan = {
+      engine: 'rg',
+      results: [
+        {
+          path: target,
+          relPath: 'target.js',
+          line: 3,
+          column: 1,
+          text: "  homeStatus.className = 'home-status' + (kind ? ' ' + kind : '');",
+          snippet: {
+            startLine: 1,
+            endLine: 4,
+            imports: '',
+            body: '',
+            language: 'js',
+            heuristic: 'brace',
+          },
+        },
+      ],
+    };
+    // A retrieved semantic chunk in a different file: it gives fusion something
+    // to rank, but does not cover the lexical hit, which used to degrade it to a
+    // one-line window.
+    const semanticResults = [
+      {
+        id: 'other.js::unrelated',
+        path: other,
+        relPath: 'other.js',
+        kind: 'window',
+        symbol: null,
+        startLine: 1,
+        endLine: 1,
+        text: 'export const unrelated = 1;',
+        score: 0.9,
+      },
+    ];
+
+    const res = await assemblePack(scan, {
+      budgetBytes: 32768,
+      query: 'home-status',
+      semanticResults,
+      expand: { references: false, imports: false, semantic: true },
+    });
+
+    const item = res.items.find((i) => i.relPath === 'target.js');
+    expect(item).toBeTruthy();
+    expect(item.startLine).toBe(1);
+    expect(item.endLine).toBe(4);
+    expect(res.text).toContain('setHomeStatus');
+    expect(res.text).toContain('homeStatus.className');
   });
 });

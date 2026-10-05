@@ -21,6 +21,8 @@ const DEFAULT_MODEL = {
   dim: 384,
   bytes: 34014426,
   sha256: '6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4',
+  tokenizerBytes: 711396,
+  tokenizerSha256: 'd241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66',
   files: ['model.onnx', 'tokenizer.json'],
 };
 
@@ -348,6 +350,19 @@ function resolveEffectiveModelPath(userDataPath, modelId = DEFAULT_MODEL.id) {
   return null;
 }
 
+// Companion to `resolveEffectiveModelPath` for the tokenizer. The model can run
+// without it (falling back to a coarse hashing tokenizer), so this returns null
+// when neither a user copy nor a bundled copy exists.
+function resolveEffectiveTokenizerPath(userDataPath, modelId = DEFAULT_MODEL.id) {
+  const user = modelPaths(userDataPath, modelId).tokenizer;
+  if (user && fs.existsSync(user)) return user;
+  const bundled = packagedResourcePath(
+    path.join(DEFAULT_MODEL_DIR, modelId, DEFAULT_TOKENIZER_FILE)
+  );
+  if (bundled && fs.existsSync(bundled)) return bundled;
+  return null;
+}
+
 // Directory that holds the extractable native `.node` binaries. In a packaged
 // asar these live in the sibling `app.asar.unpacked` tree.
 function unpackedPath(p) {
@@ -361,16 +376,19 @@ function unpackedPath(p) {
  * overrides, then a bundled `manifest.json` shipped alongside the app. Returns
  * null when nothing is configured — callers then rely on a bundled model.
  *
- * @param {{ url?: string, modelId?: string, sha256?: string, manifestPaths?: string[], env?: object, defaults?: object }} [opts]
+ * @param {{ url?: string, modelId?: string, sha256?: string, tokenizerUrl?: string, tokenizerSha256?: string, manifestPaths?: string[], env?: object, defaults?: object }} [opts]
  */
 function resolveModelDownload(opts = {}) {
   const env = opts.env || process.env;
   const defaults = opts.defaults || DEFAULT_MODEL;
   const resolved = {
     modelId: opts.modelId || defaults.id,
-    url: opts.url || env.AIDE_MODEL_URL || null,
-    sha256: opts.sha256 || env.AIDE_MODEL_SHA256 || null,
+    url: opts.url || env.LIBREIDE_MODEL_URL || null,
+    sha256: opts.sha256 || env.LIBREIDE_MODEL_SHA256 || null,
     bytes: defaults.bytes,
+    tokenizerUrl: opts.tokenizerUrl || env.LIBREIDE_TOKENIZER_URL || null,
+    tokenizerSha256: opts.tokenizerSha256 || env.LIBREIDE_TOKENIZER_SHA256 || null,
+    tokenizerBytes: defaults.tokenizerBytes || 0,
   };
   const manifestPaths = (opts.manifestPaths || []).filter(Boolean);
   for (const p of manifestPaths) {
@@ -380,6 +398,15 @@ function resolveModelDownload(opts = {}) {
     if (!resolved.url && parsed.url) resolved.url = String(parsed.url);
     if (!resolved.sha256 && parsed.sha256) resolved.sha256 = String(parsed.sha256);
     if (parsed.bytes) resolved.bytes = Number(parsed.bytes) || resolved.bytes;
+    if (!resolved.tokenizerUrl && parsed.tokenizerUrl) {
+      resolved.tokenizerUrl = String(parsed.tokenizerUrl);
+    }
+    if (!resolved.tokenizerSha256 && parsed.tokenizerSha256) {
+      resolved.tokenizerSha256 = String(parsed.tokenizerSha256);
+    }
+    if (parsed.tokenizerBytes) {
+      resolved.tokenizerBytes = Number(parsed.tokenizerBytes) || resolved.tokenizerBytes;
+    }
     break;
   }
   return resolved.url ? resolved : null;
@@ -485,6 +512,7 @@ module.exports = {
   isModelInstalled,
   packagedResourcePath,
   resolveEffectiveModelPath,
+  resolveEffectiveTokenizerPath,
   resolveModelDownload,
   unpackedPath,
   downloadModel,

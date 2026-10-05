@@ -3,6 +3,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { launchApp } = require('./helpers/app.cjs');
 
+// Restore points now live under <workspace>/.libreide/backups, so a top-level
+// readdir no longer finds them.
+function findBackup(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.includes('.libreIDE-')) return path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const hit = findBackup(path.join(dir, entry.name));
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 // The Edit workspace is a two-card modal above the native chat view. These
 // tests assert overlay coordination, prompt round-tripping, injection into the
 // real fixture composer, and the text -> edits apply path.
@@ -70,6 +83,8 @@ test.describe('edit workspace modal', () => {
     await ctx.window.click('#editPreviewBtn');
     await expect(ctx.window.locator('#editPreviewWrap')).toBeVisible();
     await expect(ctx.window.locator('#editPreviewDiff')).toContainText('+export const needle = 7;');
+    // The interactive merge view mounts for embeddable diffs.
+    await expect(ctx.window.locator('#editPreviewMerge .cm-mergeView').first()).toBeVisible();
     await expect(ctx.window.locator('#editApplyBtn')).toBeEnabled();
 
     await ctx.window.click('#editApplyBtn');
@@ -77,7 +92,8 @@ test.describe('edit workspace modal', () => {
     await expect.poll(() =>
       fs.readFileSync(path.join(ctx.workspace, 'alpha.js'), 'utf8')
     ).toContain('export const needle = 7;');
-    expect(fs.readdirSync(ctx.workspace).some((f) => f.includes('.Aide-'))).toBe(true);
+    expect(fs.readdirSync(ctx.workspace).some((f) => f.includes('.libreIDE-'))).toBe(false);
+    expect(findBackup(ctx.workspace)).toBeTruthy();
   });
 
   test('loads a saved prompt from the dropdown', async () => {
@@ -103,13 +119,13 @@ test.describe('edit workspace modal', () => {
     await ctx.window.evaluate(() => window.api.addWorkspace());
     await ctx.waitForIndex(3);
 
-    fs.writeFileSync(path.join(ctx.workspace, 'many.js'), 'Aide one\nAide two\nAide three\n');
+    fs.writeFileSync(path.join(ctx.workspace, 'many.js'), 'LibreIDE one\nLibreIDE two\nLibreIDE three\n');
 
     await ctx.window.click('#editPanelBtn');
     const output = [
       'FILE: many.js',
       '<<<<<<< SEARCH',
-      'Aide',
+      'LibreIDE',
       '=======',
       'WebChat Libre',
       '>>>>>>> REPLACE ALL',

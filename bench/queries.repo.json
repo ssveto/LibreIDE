@@ -1,5 +1,5 @@
 [
-  { "_comment": "Real-corpus suite for the freeAI repo. Run: node bench/run.js --corpus main --queries bench/queries.repo.json --embedder real --model ~/.config/freeAI/models/bge-small-en-v1.5-int8/model.onnx   (or --corpus . for the whole repo). `files` are relative to main/." },
+  { "_comment": "Real-corpus suite for the LibreIDE repo. Run: node bench/run.js --corpus main --queries bench/queries.repo.json --embedder real --model ~/.config/LibreIDE/models/bge-small-en-v1.5-int8/model.onnx   (or --corpus . for the whole repo). `files` are relative to main/." },
 
   { "query": "rankAndSelect", "files": ["contextPack.js"] },
   { "query": "how does the context pack decide what fits in the budget", "files": ["contextPack.js"] },

@@ -26,12 +26,16 @@ function sidePanelWidthFor(storedWidth, width) {
   return clampSidePanelWidth(width * 0.2, width);
 }
 
-// The terminal is a native overlay view: collapsed it is a small floating
-// button in the bottom-right corner; expanded it spans the chat area at a
-// user-resizable height. These constants/size helpers are shared by the main
+// The terminal is a native overlay view: collapsed it is a small "terminal"
+// pill near the bottom-right; expanded it spans the chat area at a
+// user-resizable height, with an opaque top bar above the output that holds the
+// "terminal ▾" toggle. These constants/size helpers are shared by the main
 // process and tests/unit/layout.test.js.
-const TERMINAL_FAB_SIZE = 48;
-const TERMINAL_FAB_MARGIN = 16;
+const TERMINAL_TAB_WIDTH = 104;   // collapsed launcher pill width
+const TERMINAL_TAB_HEIGHT = 30;   // collapsed launcher pill height
+const TERMINAL_TAB_MARGIN = 14;   // gap from the window edges when collapsed
+const TERMINAL_TAB_SHIFT_X = 50;  // nudge the collapsed launcher left of the corner
+const TERMINAL_BAR_HEIGHT = 40;   // top bar above the output (holds the toggle)
 const TERMINAL_MIN = 120;
 const TERMINAL_MAX_FRACTION = 0.7; // never more than 70% of the window height
 
@@ -61,8 +65,11 @@ module.exports = {
   sidePanelMaxFor,
   clampSidePanelWidth,
   sidePanelWidthFor,
-  TERMINAL_FAB_SIZE,
-  TERMINAL_FAB_MARGIN,
+  TERMINAL_TAB_WIDTH,
+  TERMINAL_TAB_HEIGHT,
+  TERMINAL_TAB_MARGIN,
+  TERMINAL_TAB_SHIFT_X,
+  TERMINAL_BAR_HEIGHT,
   TERMINAL_MIN,
   TERMINAL_MAX_FRACTION,
   terminalMaxFor,

@@ -42,7 +42,7 @@ describe('IPC: edit-mode state', () => {
   });
 
   it('ignores tag-file for a file outside the workspace', async () => {
-    const outside = fs.mkdtempSync('/tmp/aide-outside-');
+    const outside = fs.mkdtempSync('/tmp/libreide-outside-');
     fs.writeFileSync(path.join(outside, 'evil.js'), 'x');
     try {
       await boot();

@@ -11,7 +11,6 @@
   const runBtn = document.getElementById('runBtn');
   const killBtn = document.getElementById('killBtn');
   const clearBtn = document.getElementById('clearBtn');
-  const collapseBtn = document.getElementById('collapseBtn');
 
   let running = false;
   let currentCwd = '';
@@ -55,7 +54,10 @@
 
   function applyState(state) {
     if (!state) return;
-    document.body.classList.toggle('collapsed', !state.open);
+    const open = Boolean(state.open);
+    document.body.classList.toggle('collapsed', !open);
+    fab.title = open ? 'Minimize terminal' : 'Open terminal';
+    fab.setAttribute('aria-label', fab.title);
     if (typeof state.cwd === 'string') {
       currentCwd = state.cwd;
       cwdEl.textContent = state.cwd;
@@ -65,6 +67,7 @@
       setRunning(true);
       setStatus('running…', 'running');
     }
+    if (open) focusInput();
   }
 
   // ---------- Commands ----------
@@ -181,19 +184,20 @@
     killBtn.addEventListener('click', () => api.kill());
   }
 
-  function expand() {
-    document.body.classList.remove('collapsed');
-    api.setOpen(true);
-    focusInput();
+  // Toggle through main so the native view is resized *before* the renderer
+  // switches layout; otherwise the pill is clipped by the still-small view.
+  async function setOpen(open) {
+    let next = Boolean(open);
+    try {
+      next = Boolean(await api.setOpen(next));
+    } catch {}
+    applyState({ open: next });
+    if (next) focusInput();
   }
 
-  function collapse() {
-    document.body.classList.add('collapsed');
-    api.setOpen(false);
-  }
-
-  fab.addEventListener('click', expand);
-  collapseBtn.addEventListener('click', collapse);
+  fab.addEventListener('click', () => {
+    setOpen(document.body.classList.contains('collapsed'));
+  });
 
   // ---------- Vertical resize ----------
 

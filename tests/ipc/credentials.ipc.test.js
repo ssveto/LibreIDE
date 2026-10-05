@@ -30,6 +30,23 @@ describe('IPC: save-credentials', () => {
     expect(fs.existsSync(credsPath())).toBe(false);
   });
 
+  // On Linux with no Secret Service, main opts into Electron's v10 plain-text
+  // scheme so persistence keeps working (weakly) instead of silently failing.
+  it.skipIf(process.platform !== 'linux')(
+    'falls back to weak encryption when the backend is basic_text',
+    async () => {
+      await boot({ encryptionAvailable: false, encryptionBackend: 'basic_text' });
+      expect(app.state.plainTextForced).toBe(true);
+      const res = await app.invoke('save-credentials', {
+        service: 'deepseek',
+        email: 'a@b.c',
+        password: 'sekret',
+      });
+      expect(res.ok).toBe(true);
+      expect(await app.invoke('has-credentials', 'deepseek')).toBe(true);
+    }
+  );
+
   it('rejects a payload with missing fields', async () => {
     await boot();
     expect((await app.invoke('save-credentials', { service: 'deepseek' })).error).toBe('Missing fields');
@@ -116,6 +133,7 @@ describe('IPC: chat-credentials-captured (save prompt)', () => {
 describe('IPC: autofill-active', () => {
   it('returns ok when an active chat view exists', async () => {
     await boot();
+    global.__libreideTestHooks.openService('deepseek');
     const res = await app.invoke('autofill-active');
     expect(res.ok).toBe(true);
   });

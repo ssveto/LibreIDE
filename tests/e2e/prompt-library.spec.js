@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { launchApp } = require('./helpers/app.cjs');
 
-// Hermetic: AIDE_TEST=1 loads local fixture chat pages; no live services.
+// Hermetic: LIBREIDE_TEST=1 loads local fixture chat pages; no live services.
 test.describe('prompt library', () => {
   let ctx = null;
 

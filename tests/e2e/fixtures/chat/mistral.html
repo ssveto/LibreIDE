@@ -6,12 +6,13 @@
   <style>body{font-family:sans-serif;background:#111;color:#eee}</style>
 </head>
 <body>
-  <div id="composer" contenteditable="true" role="textbox" aria-label="Message"> </div>
+  <!-- Deliberately simulates an SPA that renders a skeleton composer and then
+       replaces it once the app hydrates. Anything typed into the skeleton is
+       wiped, which is what a one-shot insert-from-Home used to hit. The fixture
+       page is only used by the Home-submit regression spec. -->
+  <div id="composer" class="skeleton" contenteditable="true" role="textbox" aria-label="Message"> </div>
   <input id="file" type="file" multiple />
   <script>
-    // Mirrors the real site closely enough for the CDP attach path: files set
-    // on the input via DOM.setFileInputFiles fire `change`, and the page
-    // renders a chip. window.__attached is the E2E assertion surface.
     window.__attached = [];
     var input = document.getElementById('file');
     input.addEventListener('change', function () {
@@ -22,6 +23,20 @@
       chip.setAttribute('data-testid', 'attachment-chip');
       document.body.appendChild(chip);
     });
+  </script>
+  <script>
+    // Hydration: replace the skeleton composer with a fresh one after a delay.
+    setTimeout(function () {
+      var old = document.getElementById('composer');
+      if (old) old.remove();
+      var d = document.createElement('div');
+      d.id = 'composer';
+      d.setAttribute('contenteditable', 'true');
+      d.setAttribute('role', 'textbox');
+      d.setAttribute('aria-label', 'Message');
+      d.textContent = ' ';
+      document.body.insertBefore(d, document.getElementById('file'));
+    }, 700);
   </script>
 </body>
 </html>

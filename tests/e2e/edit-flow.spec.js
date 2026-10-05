@@ -3,6 +3,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { launchApp } = require('./helpers/app.cjs');
 
+// Restore points now live under <workspace>/.libreide/backups.
+function findBackup(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.includes('.libreIDE-')) return path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const hit = findBackup(path.join(dir, entry.name));
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 // Edit mode: the prompt file is written into userData, and applying a
 // SEARCH/REPLACE edit must mutate the real file and leave a backup.
 test.describe('edit mode (SEARCH/REPLACE)', () => {
@@ -36,7 +48,7 @@ test.describe('edit mode (SEARCH/REPLACE)', () => {
     ]));
     expect(applied.ok).toBe(true);
     expect(fs.readFileSync(target, 'utf8')).toContain('export const needle = 2;');
-    expect(fs.readdirSync(ctx.workspace).some((f) => f.includes('.Aide-'))).toBe(true);
+    expect(findBackup(ctx.workspace)).toBeTruthy();
   });
 
   test('rejects a block whose SEARCH text does not match', async () => {

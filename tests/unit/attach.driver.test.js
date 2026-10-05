@@ -11,7 +11,7 @@ import { attachFileToService } from '../../main/attach/attach-driver.js';
 let tmpFile;
 
 beforeEach(() => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-attach-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-attach-'));
   tmpFile = path.join(dir, 'note.txt');
   fs.writeFileSync(tmpFile, 'hello attach');
 });

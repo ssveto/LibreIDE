@@ -4,9 +4,10 @@ import { EventEmitter } from 'node:events';
 // while the already-created mock (returned by createElectron) keeps a live view
 // of it. createElectron() must be called exactly once, by the vi.mock factory.
 export const state = {
-  userData: '/tmp/aide-ipc',
+  userData: '/tmp/libreide-ipc',
   encryptionAvailable: true,
   encryptionBackend: 'gnome_libsecret',
+  plainTextForced: false,
   messageBoxResponse: 2,
   openDialogResult: { canceled: true, filePaths: [] },
   singleInstanceLock: true,
@@ -15,6 +16,7 @@ export const state = {
   handles: new Map(),
   listeners: new Map(),
   sentChannels: [],
+  switches: [],
   dialogCalls: [],
   windows: [],
   quitCalled: false,
@@ -22,9 +24,10 @@ export const state = {
 };
 
 export function reset(overrides = {}) {
-  state.userData = overrides.userData || '/tmp/aide-ipc';
+  state.userData = overrides.userData || '/tmp/libreide-ipc';
   state.encryptionAvailable = overrides.encryptionAvailable !== false;
   state.encryptionBackend = overrides.encryptionBackend || 'gnome_libsecret';
+  state.plainTextForced = false;
   state.messageBoxResponse = overrides.messageBoxResponse ?? 2;
   state.openDialogResult = overrides.openDialogResult || { canceled: true, filePaths: [] };
   state.singleInstanceLock = overrides.singleInstanceLock !== false;
@@ -33,6 +36,7 @@ export function reset(overrides = {}) {
   state.handles = new Map();
   state.listeners = new Map();
   state.sentChannels = [];
+  state.switches = [];
   state.dialogCalls = [];
   state.windows = [];
   state.quitCalled = false;
@@ -62,13 +66,16 @@ function makeWebContents(url = 'file:///ui/index.html') {
 
 export function createElectron() {
   const app = new EventEmitter();
-  app.getPath = (name) => (name === 'userData' ? state.userData : `/tmp/aide-${name}`);
+  app.getPath = (name) => (name === 'userData' ? state.userData : `/tmp/libreide-${name}`);
   app.setPath = (name, p) => { if (name === 'userData') state.userData = p; };
   app.requestSingleInstanceLock = () => state.singleInstanceLock;
   app.quit = () => { state.quitCalled = true; };
   app.whenReady = () => Promise.resolve();
   app.disableHardwareAcceleration = () => {};
-  app.commandLine = { appendSwitch: () => {} };
+  app.commandLine = {
+    appendSwitch: (name, value) => { state.switches.push({ name, value }); },
+    hasSwitch: (name) => state.switches.some((s) => s.name === name),
+  };
   state.app = app;
 
   const ipcMain = {
@@ -89,7 +96,12 @@ export function createElectron() {
   };
 
   const safeStorage = {
-    isEncryptionAvailable: () => state.encryptionAvailable,
+    // Mirrors Electron on Linux: basic_text reports unavailable unless the app
+    // explicitly opts into the v10 plain-text scheme.
+    isEncryptionAvailable: () =>
+      state.encryptionAvailable ||
+      (state.plainTextForced && state.encryptionBackend === 'basic_text'),
+    setUsePlainTextEncryption: (use) => { state.plainTextForced = Boolean(use); },
     encryptString: (s) => Buffer.from(`enc:${s}`, 'utf8'),
     decryptString: (b) => b.toString('utf8').replace(/^enc:/, ''),
     getSelectedStorageBackend: () => state.encryptionBackend,
@@ -99,6 +111,13 @@ export function createElectron() {
     constructor(opts = {}) {
       super();
       this._opts = opts;
+      this._destroyed = false;
+      this._bounds = {
+        x: opts.x ?? 0,
+        y: opts.y ?? 0,
+        width: opts.width ?? state.windowWidth,
+        height: opts.height ?? state.windowHeight,
+      };
       this.webContents = makeWebContents();
       this.contentView = { addChildView: () => {} };
       state.windows.push(this);
@@ -109,11 +128,29 @@ export function createElectron() {
     loadURL() { return Promise.resolve(); }
     getContentBounds() { return { width: state.windowWidth, height: state.windowHeight }; }
     setContentSize(w, h) { state.windowWidth = w; state.windowHeight = h; }
-    isDestroyed() { return false; }
+    getBounds() { return { ...this._bounds }; }
+    setBounds(bounds) { this._bounds = { ...this._bounds, ...bounds }; }
+    isDestroyed() { return this._destroyed; }
     isMinimized() { return false; }
     restore() {}
     focus() {}
     show() {}
+    close() {
+      if (this._destroyed) return;
+      const event = { preventDefault: () => { this._closePrevented = true; } };
+      this._closePrevented = false;
+      this.emit('close', event);
+      if (this._closePrevented) return;
+      this._destroyed = true;
+      this.webContents.close();
+      this.emit('closed');
+    }
+    destroy() {
+      if (this._destroyed) return;
+      this._destroyed = true;
+      this.webContents.close();
+      this.emit('closed');
+    }
   }
 
   class WebContentsView {

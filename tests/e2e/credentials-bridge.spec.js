@@ -3,7 +3,7 @@ const { launchApp } = require('./helpers/app.cjs');
 
 // Credential capture now lives entirely in the isolated preload world: the page
 // cannot read the captured values, and it cannot reach ipcRenderer. The old
-// window.postMessage + nonce bridge (and its `window.__aide*` globals) is gone,
+// window.postMessage + nonce bridge (and its `window.__libreide*` globals) is gone,
 // so a page-level forgery must have no effect.
 //
 // We observe the forward by registering an extra ipcMain listener in the test —
@@ -74,17 +74,26 @@ test.describe('credential capture (isolated preload)', () => {
     });
   });
 
-  test('never persists credentials when the OS keychain is unavailable', async () => {
+  // TEST_MODE forces `--password-store=basic`, so this exercises the weak
+  // plain-text fallback end-to-end: main opts into Electron's v10 scheme and the
+  // captured login is persisted instead of being silently dropped.
+  test('persists credentials via the weak fallback when no OS keychain is available', async () => {
     ctx = await launchApp();
-    const available = await ctx.app.evaluate(
-      ({ safeStorage }) => safeStorage.isEncryptionAvailable()
+    const backend = await ctx.app.evaluate(({ safeStorage }) =>
+      typeof safeStorage.getSelectedStorageBackend === 'function'
+        ? safeStorage.getSelectedStorageBackend()
+        : null
     );
-    test.skip(available, 'host keychain available; refusal path covered by IPC tests');
+    test.skip(backend !== 'basic_text', 'not running in the basic_text fallback');
 
-    await ctx.setMessageBox(0); // would Save if it got that far
+    await ctx.setMessageBox(0); // Save
     await submitFixtureLogin('user@example.com', 's3cret');
-    await ctx.window.waitForTimeout(3500);
 
-    expect(await ctx.window.evaluate(() => window.api.hasCredentials('deepseek'))).toBe(false);
+    await expect
+      .poll(
+        () => ctx.window.evaluate(() => window.api.hasCredentials('deepseek')),
+        { timeout: 8000 }
+      )
+      .toBe(true);
   });
 });

@@ -16,7 +16,7 @@ let srcDir;
 let fileSet;
 
 beforeAll(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-import-'));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-import-'));
   srcDir = path.join(root, 'src');
   fs.mkdirSync(srcDir, { recursive: true });
   fs.writeFileSync(path.join(srcDir, 'helper.js'), 'export function helper() { return 1; }\n');

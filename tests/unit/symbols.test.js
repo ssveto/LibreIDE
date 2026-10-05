@@ -59,7 +59,7 @@ describe('ctags tier', () => {
     vi.resetModules();
 
     const mod = await import('../../main/symbols.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-sym-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-sym-'));
     try {
       expect(mod.isCtagsAvailable()).toBe(false);
       const f = path.join(dir, 'a.js');
@@ -74,7 +74,7 @@ describe('ctags tier', () => {
 
   it('extracts symbols with universal-ctags when it is installed', () => {
     if (!isCtagsAvailable()) return; // environment without universal-ctags
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-sym-ok-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-sym-ok-'));
     try {
       const f = path.join(dir, 'a.js');
       fs.writeFileSync(f, 'export function foo() {}\nclass Bar {}\n');

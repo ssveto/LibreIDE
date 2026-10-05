@@ -70,6 +70,48 @@ describe('SemanticIndexer', () => {
     expect(results[0].relPath).toBe('auth.js');
   });
 
+  it('uses caller-supplied ctags symbols for chunk boundaries', async () => {
+    indexer = makeIndexer();
+    const p = writeFile(
+      'multi.js',
+      'function alpha() {\n  return 1;\n}\nfunction beta() {\n  return 2;\n}\n'
+    );
+    const rec = fileRecord(p, 'multi.js');
+    rec.symbols = [
+      { name: 'alpha', line: 1, kind: 'function' },
+      { name: 'beta', line: 4, kind: 'function' },
+    ];
+    await indexer.init();
+    await indexer.indexFiles([rec]);
+
+    const symbols = (await indexer.query('return', 10)).map((r) => r.symbol).filter(Boolean);
+    expect(symbols).toContain('alpha');
+    expect(symbols).toContain('beta');
+  });
+
+  it('chunks an IIFE-wrapped file by declaration without caller symbols', async () => {
+    indexer = makeIndexer();
+    const src = [
+      '(() => {',
+      '  function alpha() {',
+      '    return 1;',
+      '  }',
+      '  function beta() {',
+      '    return 2;',
+      '  }',
+      '})();',
+      '',
+    ].join('\n');
+    const p = writeFile('iife.js', src);
+    await indexer.init();
+    await indexer.indexFiles([fileRecord(p, 'iife.js')]);
+
+    // With ctags absent the worker falls back to heuristicSymbols; with ctags
+    // present it uses ctags. Either way the chunks are declaration-aligned.
+    const symbols = (await indexer.query('return function', 10)).map((r) => r.symbol).filter(Boolean);
+    expect(symbols).toEqual(expect.arrayContaining(['alpha', 'beta']));
+  });
+
   it('skips unchanged files unless forced', async () => {
     indexer = makeIndexer();
     const auth = writeFile('auth.js', AUTH);
@@ -148,6 +190,7 @@ describe('SemanticIndexer', () => {
     indexer = makeIndexer();
     const p = writeFile('auth.js', AUTH);
     await indexer.init();
+    expect(indexer.status().loaded).toBe(false);
     await indexer.indexFiles([fileRecord(p, 'auth.js')]);
 
     const storePath = path.join(dir, 'vector-index.bin');
@@ -164,6 +207,7 @@ describe('SemanticIndexer', () => {
     });
     const st = await indexer.init();
     expect(st.ready).toBe(true);
+    expect(st.loaded).toBe(true);
 
     const results = await indexer.query('auth token', 3);
     expect(results.length).toBeGreaterThan(0);

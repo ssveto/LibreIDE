@@ -10,6 +10,7 @@ const {
   validateEdits,
   applyEdits,
   applyOne,
+  applyContentOverride,
   previewEdits,
   isInsideWorkspace,
   relativeToAnyWorkspace,
@@ -32,13 +33,21 @@ const {
   normalizeBudget: normalizePackBudget,
 } = require('./main/contextPack');
 const { expandSourceRename } = require('./main/sourceRename');
+const { formatForChat } = require('./main/redact');
+const {
+  clampEditorWindowBounds,
+  serializeEditorState,
+} = require('./main/editorWindow');
 const {
   clampSidePanelWidth,
   sidePanelWidthFor,
   clampTerminalHeight,
   terminalHeightFor,
-  TERMINAL_FAB_SIZE,
-  TERMINAL_FAB_MARGIN,
+  TERMINAL_TAB_WIDTH,
+  TERMINAL_TAB_HEIGHT,
+  TERMINAL_TAB_MARGIN,
+  TERMINAL_TAB_SHIFT_X,
+  TERMINAL_BAR_HEIGHT,
 } = require('./main/layout');
 const { getActiveService } = require('./main/serviceUrl');
 const {
@@ -54,15 +63,63 @@ const {
   newChatUrl,
   newChatShortcut,
 } = require('./main/recents');
+const { SERVICE_ORDER, routePrompt } = require('./main/router');
+const {
+  makeTab,
+  addTab,
+  closeTab,
+  findTab,
+  isHomeTab,
+  nextActiveAfterClose,
+  hibernateCandidates,
+  upsertHistory,
+  updateHistoryTitle,
+} = require('./main/tabs');
 
 // Test seam: run against a throwaway userData directory so E2E never touches
 // the developer's real settings/credentials. Must run before any getPath call.
-if (process.env.AIDE_USER_DATA_DIR) {
-  app.setPath('userData', path.resolve(process.env.AIDE_USER_DATA_DIR));
+if (process.env.LIBREIDE_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.LIBREIDE_USER_DATA_DIR));
 }
 
 // Test seam: load hermetic local fixture pages instead of the live chat sites.
-const TEST_MODE = process.env.AIDE_TEST === '1';
+const TEST_MODE = process.env.LIBREIDE_TEST === '1';
+
+// Chromium auto-selects a Linux keyring from the desktop environment. When
+// XDG_CURRENT_DESKTOP is unset (common on tiling WMs and AppImage launches) it
+// falls back to the weak `basic_text` backend even when gnome-keyring is
+// running. Point it at the real store explicitly unless the user chose one.
+// This must run before app.whenReady() for the Chromium process flag to register.
+if (
+  process.platform === 'linux' &&
+  !app.commandLine.hasSwitch('password-store')
+) {
+  if (TEST_MODE) {
+    // Hermetic E2E: force the weak backend so tests never touch (or prompt
+    // against) the host keyring. The plain-text fallback in whenReady() then
+    // keeps the persistence path exercisable deterministically.
+    app.commandLine.appendSwitch('password-store', 'basic');
+  } else {
+    const de = [
+      process.env.XDG_CURRENT_DESKTOP,
+      process.env.DESKTOP_SESSION,
+      process.env.GDESKTOP_SESSION,
+    ]
+      .filter(Boolean)
+      .join(':')
+      .toLowerCase();
+    const store = /kde6|plasma6/.test(de)
+      ? 'kwallet6'
+      : /kde5|plasma5/.test(de)
+        ? 'kwallet5'
+        : /kde4/.test(de)
+          ? 'kwallet'
+          : /kde|plasma/.test(de)
+            ? 'kwallet6'
+            : 'gnome-libsecret';
+    app.commandLine.appendSwitch('password-store', store);
+  }
+}
 
 const TOOLBAR_HEIGHT = 52;
 const MAX_RECENTS_PER_SERVICE = 10;
@@ -83,7 +140,7 @@ const MINIMAX_URL = 'https://chat.minimax.io';
 // Present a plain Chrome identity to every chat service instead of Electron's
 // default UA, which advertises `Electron/<version>` and trips embedded-browser
 // / bot heuristics. Client Hints are made to match per session in createChatView.
-if (!process.env.AIDE_UA_DISABLED) {
+if (!process.env.LIBREIDE_UA_DISABLED) {
   app.userAgentFallback = buildUserAgent();
 }
 
@@ -94,14 +151,33 @@ if (!TEST_MODE) {
 }
 
 let mainWindow = null;
-let chatView = null;
 let chatVisible = true;
-const chatViews = new Map();   // service -> WebContentsView
 let sidePanelVisible = false;
+// Browser-style tabs, newest-first (index 0 is leftmost). Each chat tab owns
+// its own WebContentsView on the shared `persist:<service>` partition; a Home
+// tab (`service === null`) has no view and shows the renderer's Home page.
+let tabs = [];
+let activeTabId = null;
+const MAX_LIVE_CHAT_TABS = 8;
+const TAB_HISTORY_CAP = 40;
 // Native overlay view layered above the chat views; it never resizes them.
 let terminalView = null;
 let terminalOpen = false;
 const terminalRunner = new TerminalRunner();
+
+// Detached code-editor window (pop-out). The buffer is hosted either by the
+// main renderer (docked) or by this window (detached); main brokers the
+// two-phase handoff between them.
+let editorWindow = null;
+let editorDetached = false;
+let editorWindowDirty = false;
+let pendingEditorHandoff = null;
+let editorWindowAllowClose = false;
+let editorWindowBoundsTimer = null;
+let mainClosePending = false;
+// Set while docking so the window's `closed` handler does not tell the main
+// renderer to clear the (just reattached) inline editor.
+let editorSuppressClosedEvent = false;
 const CHAT_URLS = {
   deepseek: DEEPSEEK_URL,
   gemini: GEMINI_URL,
@@ -161,15 +237,20 @@ let settings = {
   promptLibrary: [],
   packPrompt: '',
   recentConversations: {},
+  tabHistory: [],
   terminalHeight: null,
   contextPackBudget: 32 * 1024,
   refinePrompts: true,
   semanticEnabled: false,
   semanticRerankAlpha: 0.5,
+  editorWindowBounds: null,
+  watchResponses: false,
 };
 
-// Prompts always available in the Edit / Context Pack dropdowns. Built-ins
-// cannot be deleted; users add their own on top of these.
+// Prompts always available in the Edit, Context Pack, and Home dropdowns.
+// Built-ins cannot be deleted; users add their own on top of these.
+// Scopes: 'edit' (Edit overlay), 'pack' (Context Pack overlay + Home), and
+// 'general' (Home only; context-free instructions).
 const BUILTIN_PROMPTS = [
   {
     id: 'edit-default',
@@ -197,6 +278,107 @@ const BUILTIN_PROMPTS = [
     scope: 'pack',
     name: 'Review for bugs',
     text: 'Review the following code for bugs, edge cases, and security issues. Be specific about inputs that break it.',
+    builtin: true,
+  },
+  // General, context-free instructions. Home lists these alongside the pack
+  // prompts; they are insert-only presets (no management UI yet).
+  {
+    id: 'general-explain',
+    scope: 'general',
+    name: 'Explain (Simplified English + diagrams)',
+    text: `Explain the material below in ASD-STE100 Simplified Technical English.
+
+Rules: short sentences, one idea per sentence (max 20 words); active voice, imperative for steps; common words with one meaning each; no idioms, slang, or figures of speech; expand each abbreviation on first use; vertical lists for procedures, tables for comparisons.
+
+Structure: (1) one-paragraph summary; (2) main concepts, each in a short section; (3) a step-by-step procedure if the material describes a process; (4) a glossary with a one-sentence definition per term.
+
+Then add a Mermaid diagram of the main flow, and links to authoritative documentation for each key claim. Mark anything you cannot verify as "unverified".`,
+    builtin: true,
+  },
+  {
+    id: 'general-plan',
+    scope: 'general',
+    name: 'Implementation plan',
+    text: `Create a step-by-step implementation plan for the following task. Do not write the code yet.
+
+Include: (1) a short restatement of the goal and your assumptions; (2) the ordered steps, each with the files or modules it touches; (3) the risky parts and how to reduce the risk; (4) a test plan; (5) open questions that need answers before you start.
+
+Prefer small, reversible steps over one large change.`,
+    builtin: true,
+  },
+  {
+    id: 'general-debug',
+    scope: 'general',
+    name: 'Debug / root cause',
+    text: `Help me find the root cause of the following problem. Do not guess a fix before you analyze.
+
+(1) Restate the observed behavior, the expected behavior, and the smallest reproduction. (2) List the most likely causes, ranked, with the evidence for and against each. (3) Describe a test that confirms or rules out each cause. (4) When the cause is confirmed, propose the smallest fix and any side effects.
+
+Ask for any information you are missing.`,
+    builtin: true,
+  },
+  {
+    id: 'general-tests',
+    scope: 'general',
+    name: 'Write tests',
+    text: `Write tests for the following code. Cover the happy path, boundary and edge cases (empty, null, maximum, off-by-one), and error/failure cases.
+
+Match the existing test framework and style. For each test, state in one line what it proves. Call out any behavior that is hard to test and why.`,
+    builtin: true,
+  },
+  {
+    id: 'general-docs',
+    scope: 'general',
+    name: 'Document this code',
+    text: `Document the following code.
+
+(1) A one-paragraph summary of what it does and why it exists. (2) Docstrings or comments for each public function: purpose, parameters, return value, and errors. (3) A short usage example. (4) Any non-obvious detail a future reader must know.
+
+Match the existing documentation style. Do not restate the code; explain intent.`,
+    builtin: true,
+  },
+  {
+    id: 'general-teach',
+    scope: 'general',
+    name: 'Teach me',
+    text: `Teach me the subject below from first principles, as if I am new to it.
+
+(1) Start with the problem it solves and why it matters. (2) Build up the core ideas one at a time, each with a concrete example. (3) Show one small worked example end to end. (4) Give me three exercises, easiest first, with answers at the end. (5) List common mistakes and how to avoid them.
+
+Use plain language. Define each term the first time you use it.`,
+    builtin: true,
+  },
+  {
+    id: 'general-summarize',
+    scope: 'general',
+    name: 'Summarize',
+    text: `Summarize the material below.
+
+(1) A short overview (three sentences or fewer). (2) Key points as a bullet list. (3) Decisions, action items, and next steps, with owners if stated. (4) Open questions or ambiguities.
+
+Keep it factual. Do not add information that is not in the material.`,
+    builtin: true,
+  },
+  {
+    id: 'general-tradeoffs',
+    scope: 'general',
+    name: 'Tradeoff analysis',
+    text: `Analyze the options for the decision below.
+
+(1) State the decision and the constraints. (2) List the criteria that matter, in priority order. (3) Compare the options against the criteria in a table. (4) State your recommendation and the main reason for it. (5) Note what evidence would change the recommendation.
+
+Be explicit about your assumptions.`,
+    builtin: true,
+  },
+  {
+    id: 'general-questions',
+    scope: 'general',
+    name: 'Ask questions first',
+    text: `Before you answer, ask me the questions you need to give a good answer.
+
+(1) List the assumptions you would otherwise make. (2) Ask the minimum set of questions that resolves the important ambiguities. (3) Wait for my answers.
+
+Do not start the task until the questions are answered.`,
     builtin: true,
   },
 ];
@@ -245,6 +427,7 @@ try {
   ) {
     settings.recentConversations = {};
   }
+  if (!Array.isArray(settings.tabHistory)) settings.tabHistory = [];
   settings.contextPackBudget = normalizePackBudget(settings.contextPackBudget);
   settings.promptLibrary = normalizePromptLibrary(parsed.promptLibrary, settings.editPrompt);
   if (typeof settings.packPrompt !== 'string') settings.packPrompt = '';
@@ -253,6 +436,7 @@ try {
   if (typeof settings.semanticRerankAlpha !== 'number' || settings.semanticRerankAlpha < 0 || settings.semanticRerankAlpha > 1) {
     settings.semanticRerankAlpha = 0.5;
   }
+  if (typeof settings.watchResponses !== 'boolean') settings.watchResponses = false;
 } catch {
   // First run
 }
@@ -271,7 +455,7 @@ function normalizePromptLibrary(raw, legacyEditPrompt) {
     .filter((e) => e && typeof e === 'object' && typeof e.text === 'string')
     .map((e) => ({
       id: typeof e.id === 'string' && e.id ? e.id : `p-${Math.random().toString(36).slice(2, 10)}`,
-      scope: e.scope === 'pack' ? 'pack' : 'edit',
+      scope: e.scope === 'pack' || e.scope === 'general' ? e.scope : 'edit',
       name: typeof e.name === 'string' && e.name ? e.name : 'Untitled',
       text: e.text,
     }));
@@ -330,6 +514,249 @@ function broadcastRecents() {
   }
 }
 
+// ---------- Tab model (Home + browser-style strip) ----------
+
+function tabById(id) {
+  return findTab(tabs, id);
+}
+
+function activeTab() {
+  return tabById(activeTabId);
+}
+
+function chatTabsFor(service) {
+  return tabs.filter((t) => t && t.kind === 'chat' && t.service === service);
+}
+
+// The WebContents of a chat tab, or null for Home / hibernated tabs.
+function viewForTab(tab) {
+  if (!tab || tab.kind !== 'chat') return null;
+  if (!tab.view || tab.view.webContents.isDestroyed()) return null;
+  return tab.view.webContents;
+}
+
+function activeView() {
+  return viewForTab(activeTab());
+}
+
+// Resolve a service's WebContents for the legacy per-service handlers: prefer
+// the active tab when it matches, else the newest live tab for that service.
+function wcForService(service) {
+  const at = activeTab();
+  if (at && at.kind === 'chat' && at.service === service) {
+    const wc = viewForTab(at);
+    if (wc) return wc;
+  }
+  for (const t of chatTabsFor(service)) {
+    const wc = viewForTab(t);
+    if (wc) return wc;
+  }
+  return null;
+}
+
+function tabTitle(tab) {
+  if (isHomeTab(tab)) return 'Home';
+  const title = typeof tab.title === 'string' ? tab.title.trim() : '';
+  return title || SERVICE_LABELS[tab.service] || tab.service || 'Chat';
+}
+
+function tabsPayload() {
+  return tabs.map((t) => ({
+    id: t.id,
+    service: t.service,
+    kind: t.kind,
+    title: tabTitle(t),
+    url: t.url || '',
+    active: t.id === activeTabId,
+    hibernated: Boolean(t.hibernated),
+  }));
+}
+
+function broadcastTabs() {
+  const payload = { tabs: tabsPayload() };
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send('tabs-updated', payload);
+  }
+}
+
+function tabHistoryPayload() {
+  return (Array.isArray(settings.tabHistory) ? settings.tabHistory : [])
+    .slice(0, 20)
+    .map((e) => ({ ...e, label: labelFor(e.service, e) }));
+}
+
+function broadcastTabHistory() {
+  const payload = { items: tabHistoryPayload() };
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send('tab-history-updated', payload);
+  }
+}
+
+function pushTabHistory(service, url, title = '') {
+  const hit = matchConversation(service, url);
+  if (!hit) return;
+  const prev = Array.isArray(settings.tabHistory) ? settings.tabHistory : [];
+  const existing = prev.find((e) => e && e.url === hit.url);
+  settings.tabHistory = upsertHistory(
+    prev,
+    { service, id: hit.id, url: hit.url, title: title || (existing && existing.title) || '', ts: Date.now() },
+    TAB_HISTORY_CAP
+  );
+  saveSettings();
+  broadcastTabHistory();
+}
+
+// Record a navigation for a specific tab: tab URL plus the global
+// reopen-history and the per-service recents (kept for the legacy quick bar).
+function recordTabNavigation(tab, url) {
+  if (!tab || tab.kind !== 'chat') return;
+  tab.url = url;
+  pushTabHistory(tab.service, url);
+  recordConversation(tab.service, url);
+}
+
+function refreshTabTitle(tab, url, title) {
+  if (!tab || tab.kind !== 'chat') return;
+  if (typeof title !== 'string' || !title.trim()) return;
+  const clean = title.trim();
+  if (tab.title !== clean) {
+    tab.title = clean;
+    broadcastTabs();
+  }
+  refreshConversationTitle(tab.service, url, clean);
+
+  const prev = Array.isArray(settings.tabHistory) ? settings.tabHistory : [];
+  const next = updateHistoryTitle(prev, url, clean);
+  if (next !== prev) {
+    settings.tabHistory = next;
+    saveSettings();
+    broadcastTabHistory();
+  }
+}
+
+// Create the view for a chat tab, or reconnect a hibernated one.
+function ensureTabView(tab) {
+  if (!tab || tab.kind !== 'chat') return null;
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    if (tab.hibernated) {
+      tab.hibernated = false;
+      if (tab.url) {
+        try { tab.view.webContents.loadURL(tab.url); } catch {}
+      }
+    }
+    return tab.view;
+  }
+  return createChatViewForTab(tab);
+}
+
+// Unload the renderer of chat tabs beyond the cap, oldest first.
+function enforceHibernate() {
+  for (const tab of hibernateCandidates(tabs, activeTabId, MAX_LIVE_CHAT_TABS)) {
+    if (tab.view && !tab.view.webContents.isDestroyed()) {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.contentView.removeChildView === 'function') {
+          mainWindow.contentView.removeChildView(tab.view);
+        }
+      } catch {}
+      try { tab.view.webContents.close(); } catch {}
+      tab.view = null;
+      tab.hibernated = true;
+    }
+  }
+}
+
+function activateTab(id) {
+  const tab = tabById(id);
+  if (!tab) return false;
+  activeTabId = tab.id;
+  if (tab.kind === 'chat') {
+    ensureTabView(tab);
+    settings.activeService = tab.service;
+    saveSettings();
+  }
+  enforceHibernate();
+  layoutChatViews();
+  broadcastTabs();
+  broadcastRecents();
+  return true;
+}
+
+function createChatTab(service, { activate = true, url = '' } = {}) {
+  if (!CHAT_URLS[service]) return null;
+  const tab = makeTab({ service, kind: 'chat', url });
+  tabs = addTab(tabs, tab);
+  if (activate) {
+    activeTabId = tab.id;
+    ensureTabView(tab);
+    settings.activeService = service;
+    saveSettings();
+    enforceHibernate();
+    layoutChatViews();
+    broadcastRecents();
+  }
+  broadcastTabs();
+  return tab;
+}
+
+function switchToService(service) {
+  if (!CHAT_URLS[service]) return false;
+  const existing = chatTabsFor(service)[0];
+  if (existing) {
+    activateTab(existing.id);
+    return true;
+  }
+  return Boolean(createChatTab(service, { activate: true }));
+}
+
+function openHomeTab() {
+  let tab = tabs.find((t) => t && t.kind === 'home');
+  if (!tab) {
+    tab = makeTab({ kind: 'home' });
+    tabs = addTab(tabs, tab);
+  }
+  activateTab(tab.id);
+  return tab;
+}
+
+function closeTabById(id) {
+  const tab = tabById(id);
+  if (!tab) return false;
+  const wasActive = tab.id === activeTabId;
+  const nextId = wasActive ? nextActiveAfterClose(tabs, id) : activeTabId;
+
+  tabs = closeTab(tabs, id);
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    try {
+      if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.contentView.removeChildView === 'function') {
+        mainWindow.contentView.removeChildView(tab.view);
+      }
+    } catch {}
+    try { tab.view.webContents.close(); } catch {}
+  }
+  tab.view = null;
+
+  if (wasActive) {
+    const at = nextId ? tabById(nextId) : null;
+    activeTabId = at ? at.id : null;
+    if (at && at.kind === 'chat') {
+      ensureTabView(at);
+      settings.activeService = at.service;
+      saveSettings();
+    }
+  }
+  // Never leave the user with an empty shell: closing the last tab reopens Home.
+  if (tabs.length === 0) {
+    const home = makeTab({ kind: 'home' });
+    tabs = addTab(tabs, home);
+    activeTabId = home.id;
+  }
+  enforceHibernate();
+  layoutChatViews();
+  broadcastTabs();
+  broadcastRecents();
+  return true;
+}
+
 // Called on every navigation inside a chat view. Only conversation URLs are
 // recorded; the new-chat landing page and login routes are ignored.
 function recordConversation(service, url) {
@@ -372,7 +799,8 @@ function refreshConversationTitle(service, url, title) {
 // Right-hand search/editor sidebar sizing lives in ./main/layout so the same
 // math can be unit-tested with plain Node (no Electron required).
 
-function createChatView(service) {
+function createChatViewForTab(tab) {
+  const service = tab.service;
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'chat-preload.js'),
@@ -381,11 +809,12 @@ function createChatView(service) {
       partition: `persist:${service}`,
       userAgent: buildUserAgent(),
       additionalArguments: [
-        `--aide-service=${service}`,
+        `--libreide-service=${service}`,
         // Preloads are sandboxed by default and cannot require local modules,
         // so ship the main-world identity shim as an argument instead.
-        `--aide-ua-data=${Buffer.from(buildUserAgentDataScript(), 'utf8').toString('base64')}`,
-        ...(process.env.ATTACH_DEBUG === '1' ? ['--aide-debug=1'] : []),
+        `--libreide-ua-data=${Buffer.from(buildUserAgentDataScript(), 'utf8').toString('base64')}`,
+        ...(settings.watchResponses === true ? ['--libreide-watch-responses=1'] : []),
+        ...(process.env.ATTACH_DEBUG === '1' ? ['--libreide-debug=1'] : []),
       ],
     },
   });
@@ -415,7 +844,7 @@ function createChatView(service) {
       path.join(__dirname, 'tests', 'e2e', 'fixtures', 'chat', `${service}.html`)
     );
   } else {
-    view.webContents.loadURL(CHAT_URLS[service]);
+    view.webContents.loadURL(tab.url || CHAT_URLS[service]);
   }
 
   view.webContents.on('did-finish-load', () => {
@@ -431,18 +860,26 @@ function createChatView(service) {
     installCredentialHandlers(service, view.webContents);
   });
 
-  // Track in-page navigations to conversation URLs for the quick bar.
-  view.webContents.on('did-navigate', (_e, url) => recordConversation(service, url));
+  // Track in-page navigations to conversation URLs for the tab + history.
+  view.webContents.on('did-navigate', (_e, url) => recordTabNavigation(tab, url));
   view.webContents.on('did-navigate-in-page', (_e, url, isMainFrame) => {
     if (isMainFrame === false) return;
-    recordConversation(service, url);
+    recordTabNavigation(tab, url);
   });
   view.webContents.on('page-title-updated', (_e, title) => {
     try {
-      refreshConversationTitle(service, view.webContents.getURL(), title);
+      refreshTabTitle(tab, view.webContents.getURL(), title);
     } catch {}
   });
 
+  tab.view = view;
+  tab.hibernated = false;
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.contentView.addChildView(view);
+    // Re-raise the terminal overlay: addChildView puts the newest view on top.
+    raiseTerminalView();
+  }
   return view;
 }
 
@@ -452,51 +889,26 @@ function broadcastIndexUpdate(count) {
   }
 }
 
-function getOrCreateChatView(service) {
-  let view = chatViews.get(service);
-  if (view && !view.webContents.isDestroyed()) return view;
-
-  view = createChatView(service);
-  chatViews.set(service, view);
-
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.contentView.addChildView(view);
-    layoutChatViews();
-    // Re-raise the terminal overlay: addChildView puts the newest view on top.
-    raiseTerminalView();
-  }
-  return view;
-}
-
-function setActiveService(service) {
-  if (!CHAT_URLS[service]) return false;
-  settings.activeService = service;
-  saveSettings();
-  getOrCreateChatView(service);
-  chatView = chatViews.get(service);
-  layoutChatViews();
-  broadcastRecents();
-  return true;
-}
-
 function layoutChatViews({ nudge = false } = {}) {
   if (!mainWindow) return;
 
   const { width, height } = mainWindow.getContentBounds();
   const reserved = sidePanelVisible ? sidePanelWidthFor(settings.sidePanelWidth, width) : 0;
-  const activeBounds = chatVisible
-    ? {
-        x: 0,
-        y: TOOLBAR_HEIGHT,
-        width: Math.max(0, width - reserved),
-        height: Math.max(0, height - TOOLBAR_HEIGHT),
-      }
-    : { x: 0, y: 0, width: 0, height: 0 };
+  const activeBounds = {
+    x: 0,
+    y: TOOLBAR_HEIGHT,
+    width: Math.max(0, width - reserved),
+    height: Math.max(0, height - TOOLBAR_HEIGHT),
+  };
 
-  for (const [service, view] of chatViews) {
-    if (view.webContents.isDestroyed()) continue;
+  const at = activeTab();
+  const showActive = chatVisible && at && at.kind === 'chat';
 
-    if (service === settings.activeService) {
+  for (const tab of tabs) {
+    const view = tab.view;
+    if (!view || view.webContents.isDestroyed()) continue;
+
+    if (showActive && tab.id === at.id) {
       view.setBounds(activeBounds);
 
       if (nudge && activeBounds.width > 2 && activeBounds.height > 2) {
@@ -530,8 +942,9 @@ function setChatViewVisible(visible) {
 
 // ---------- Terminal (command runner) ----------
 // A WebContentsView layered *above* the chat views. Collapsed it is a small
-// floating button in the bottom-right; expanded it spans the chat area at the
-// bottom. It overlays chat without ever resizing it.
+// "terminal" pill near the bottom-right; expanded it spans the chat area at the
+// bottom with an opaque top bar holding the "terminal ▾" toggle. It overlays
+// chat without ever resizing it.
 
 function createTerminalView() {
   if (terminalView && !terminalView.webContents.isDestroyed()) return terminalView;
@@ -545,6 +958,8 @@ function createTerminalView() {
     },
   });
   if (typeof terminalView.setBackgroundColor === 'function') {
+    // Opaque: transparent WebContentsViews fail to composite on some Linux
+    // compositors, which made the launcher vanish. Keep it solid.
     terminalView.setBackgroundColor('#1c1c1e');
   }
   terminalView.webContents.loadFile(path.join(__dirname, 'ui', 'terminal.html'));
@@ -575,6 +990,24 @@ function raiseTerminalView() {
   } catch {}
 }
 
+// Some Linux compositors (e.g. Sway) don't repaint a WebContentsView after it
+// is resized, so the expanded panel stays blank. A 1px size change forces the
+// embedded renderer to recompute layout and paint (same trick as layoutChatViews).
+function nudgeTerminalView() {
+  if (!terminalView || terminalView.webContents.isDestroyed()) return;
+  if (typeof terminalView.getBounds !== 'function' || typeof terminalView.setBounds !== 'function') {
+    return;
+  }
+  const b = terminalView.getBounds();
+  if (b.width < 2 || b.height < 2) return;
+  terminalView.setBounds({ ...b, width: b.width + 1, height: b.height + 1 });
+  setTimeout(() => {
+    if (terminalView && !terminalView.webContents.isDestroyed()) {
+      terminalView.setBounds(b);
+    }
+  }, 24);
+}
+
 function terminalCwd() {
   return resolveTerminalCwd(settings.sources, os.homedir());
 }
@@ -589,20 +1022,25 @@ function layoutTerminalView() {
 
   if (!terminalOpen) {
     terminalView.setBounds({
-      x: Math.max(0, availWidth - TERMINAL_FAB_SIZE - TERMINAL_FAB_MARGIN),
-      y: Math.max(0, height - TERMINAL_FAB_SIZE - TERMINAL_FAB_MARGIN),
-      width: TERMINAL_FAB_SIZE,
-      height: TERMINAL_FAB_SIZE,
+      x: Math.max(
+        0,
+        availWidth - TERMINAL_TAB_WIDTH - TERMINAL_TAB_MARGIN - TERMINAL_TAB_SHIFT_X
+      ),
+      y: Math.max(0, height - TERMINAL_TAB_HEIGHT - TERMINAL_TAB_MARGIN),
+      width: TERMINAL_TAB_WIDTH,
+      height: TERMINAL_TAB_HEIGHT,
     });
     return;
   }
 
+  // The bar sits above the output and holds the "terminal ▾" toggle.
   const panelHeight = terminalHeightFor(settings.terminalHeight, height);
+  const totalHeight = panelHeight + TERMINAL_BAR_HEIGHT;
   terminalView.setBounds({
     x: 0,
-    y: Math.max(0, height - panelHeight),
+    y: Math.max(0, height - totalHeight),
     width: availWidth,
-    height: panelHeight,
+    height: totalHeight,
   });
 }
 
@@ -625,13 +1063,31 @@ function pushTerminalState() {
   terminalView.webContents.send('terminal-state', terminalState());
 }
 
+// Tell the main renderer so its toolbar Terminal button can reflect open state.
+function broadcastTerminalOpen() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('terminal-open-changed', { open: terminalOpen });
+  }
+}
+
 function setTerminalOpen(open) {
   terminalOpen = Boolean(open);
   if (!terminalView) createTerminalView();
   layoutTerminalView();
   raiseTerminalView();
+  nudgeTerminalView();
   pushTerminalState();
+  broadcastTerminalOpen();
+  if (terminalOpen && terminalView && !terminalView.webContents.isDestroyed()) {
+    // Focus the overlay so typing works even when it was opened from the
+    // toolbar rather than by clicking the floating pill.
+    terminalView.webContents.focus();
+  }
   return terminalOpen;
+}
+
+function toggleTerminal() {
+  return setTerminalOpen(!terminalOpen);
 }
 
 function activeServiceForWebContents(wc) {
@@ -673,7 +1129,7 @@ function pushCredentials(service, wc) {
   const c = loadCreds()[service];
   if (!c || !c.email) return;
   try {
-    wc.send('aide-autofill', { email: c.email, password: c.password });
+    wc.send('libreide-autofill', { email: c.email, password: c.password });
   } catch {}
 }
 
@@ -693,7 +1149,7 @@ function semanticStorePath() {
 
 function semanticEmbedderKind() {
   // Tests use the deterministic stub; never load a native model in tests.
-  if (process.env.AIDE_EMBEDDER === 'stub' || TEST_MODE) return 'stub';
+  if (process.env.LIBREIDE_EMBEDDER === 'stub' || TEST_MODE) return 'stub';
   return 'real';
 }
 
@@ -701,17 +1157,21 @@ async function ensureSemanticIndexer() {
   if (semanticIndexer) return semanticIndexer;
   const kind = semanticEmbedderKind();
   let modelPath = null;
+  let tokenizerPath = null;
   if (kind === 'real') {
     try {
-      const { resolveEffectiveModelPath } = require('./main/embed/model');
-      modelPath = resolveEffectiveModelPath(app.getPath('userData'));
+      const { resolveEffectiveModelPath, resolveEffectiveTokenizerPath } = require('./main/embed/model');
+      const userData = app.getPath('userData');
+      modelPath = resolveEffectiveModelPath(userData);
+      tokenizerPath = resolveEffectiveTokenizerPath(userData);
     } catch { /* model module unavailable */ }
   }
   semanticIndexer = new SemanticIndexer({
-    workerKind: process.env.AIDE_WORKER === 'thread' ? 'thread' : 'auto',
+    workerKind: process.env.LIBREIDE_WORKER === 'thread' ? 'thread' : 'auto',
     storePath: semanticStorePath(),
     embedderKind: kind,
     modelPath,
+    tokenizerPath,
   });
   semanticIndexer.on('error', (err) => console.error('[main] semantic worker error:', err));
   await semanticIndexer.init();
@@ -736,6 +1196,103 @@ function rerankOptions() {
   return rerankerCache;
 }
 
+// ---------- Detached code editor ----------
+// A real OS window that hosts the code editor when popped out. The chat views
+// live in the main window, so freeing the side-panel strip on detach is all it
+// takes for them to expand.
+
+function focusEditorWindow() {
+  if (!editorWindow || editorWindow.isDestroyed()) return false;
+  try {
+    if (typeof editorWindow.isMinimized === 'function' && editorWindow.isMinimized()) {
+      editorWindow.restore();
+    }
+    editorWindow.show();
+    editorWindow.focus();
+  } catch {}
+  return true;
+}
+
+function editorWindowBoundsOrNull() {
+  if (!editorWindow || editorWindow.isDestroyed()) return settings.editorWindowBounds || null;
+  try {
+    return clampEditorWindowBounds(editorWindow.getBounds());
+  } catch {
+    return settings.editorWindowBounds || null;
+  }
+}
+
+function requestEditorWindowClose() {
+  if (!editorWindow || editorWindow.isDestroyed()) return;
+  try {
+    editorWindow.webContents.send('editor-window-request-close');
+  } catch {}
+}
+
+function createEditorWindow() {
+  if (editorWindow && !editorWindow.isDestroyed()) return editorWindow;
+
+  editorWindowAllowClose = false;
+  editorSuppressClosedEvent = false;
+  const bounds = clampEditorWindowBounds(settings.editorWindowBounds) || {};
+
+  editorWindow = new BrowserWindow({
+    ...(bounds.x != null ? { x: bounds.x } : {}),
+    ...(bounds.y != null ? { y: bounds.y } : {}),
+    width: bounds.width || 760,
+    height: bounds.height || 800,
+    minWidth: 360,
+    minHeight: 320,
+    title: 'LibreIDE — Editor',
+    backgroundColor: '#1c1c1e',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'editor-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  editorWindow.loadFile(path.join(__dirname, 'ui', 'editor-window.html'));
+
+  const persistBounds = () => {
+    if (!editorWindow || editorWindow.isDestroyed()) return;
+    clearTimeout(editorWindowBoundsTimer);
+    editorWindowBoundsTimer = setTimeout(() => {
+      settings.editorWindowBounds = editorWindowBoundsOrNull();
+      saveSettings();
+    }, 300);
+  };
+  editorWindow.on('resize', persistBounds);
+  editorWindow.on('move', persistBounds);
+
+  // OS close / Cmd-W / the window's ✕: ask the renderer to confirm discarding
+  // unsaved changes before tearing the window down.
+  editorWindow.on('close', (event) => {
+    if (editorWindowAllowClose) return;
+    event.preventDefault();
+    requestEditorWindowClose();
+  });
+
+  editorWindow.on('closed', () => {
+    const suppress = editorSuppressClosedEvent;
+    editorSuppressClosedEvent = false;
+    editorWindow = null;
+    editorDetached = false;
+    editorWindowDirty = false;
+    pendingEditorHandoff = null;
+    if (!suppress && mainWindow && !mainWindow.isDestroyed()) {
+      try { mainWindow.webContents.send('editor-closed'); } catch {}
+    }
+    if (mainClosePending) {
+      mainClosePending = false;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    }
+  });
+
+  return editorWindow;
+}
+
 // ---------- Edit-mode state ----------
 let editMode = false;
 const editSet = new Set();                       
@@ -751,7 +1308,7 @@ function createWindow() {
     height: 860,
     minWidth: 480,
     minHeight: 600,
-    title: 'Aide',
+    title: 'LibreIDE',
     backgroundColor: '#1c1c1e',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -763,14 +1320,9 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'ui', 'index.html'));
 
-  // Pre-initialize the default services plus whatever was last active.
-  // GLM/Kimi/Claude/ChatGPT are created lazily on first switch to keep
-  // startup light.
-  for (const service of new Set(['deepseek', 'gemini', settings.activeService])) {
-    if (CHAT_URLS[service]) getOrCreateChatView(service);
-  }
-
-  chatView = chatViews.get(settings.activeService);
+  // Open a fresh Home tab (the new-tab page). Chat tabs are created on demand
+  // from the toolbar's service dropdown / + button, or by submitting a prompt.
+  openHomeTab();
 
   // Layer the terminal overlay above the (already-added) chat views.
   createTerminalView();
@@ -780,26 +1332,55 @@ function createWindow() {
   mainWindow.on('unmaximize', updateViewBounds);
   mainWindow.on('show', updateViewBounds);
 
+  // Quitting with a dirty detached buffer must not silently discard it. Hold the
+  // main window open, surface the editor window, and let its discard prompt
+  // resolve; once the editor window closes, mainWindow.close() runs again.
+  mainWindow.on('close', (event) => {
+    if (mainClosePending) return;
+    if (editorDetached && editorWindowDirty && editorWindow && !editorWindow.isDestroyed()) {
+      event.preventDefault();
+      mainClosePending = true;
+      focusEditorWindow();
+      requestEditorWindowClose();
+    }
+  });
+
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+    // Re-add the terminal overlay now that the window is mapped so it gets a
+    // fresh input region (Wayland applies a view's input region on next frame).
+    raiseTerminalView();
     // Delay slightly to ensure window DPI scaling has stabilized
     [0, 40, 150, 400, 800].forEach((ms) => setTimeout(updateViewBounds, ms));
   });
 
   mainWindow.on('closed', () => {
     terminalRunner.killAll();
-    for (const v of chatViews.values()) {
-      try { if (!v.webContents.isDestroyed()) v.webContents.close(); } catch {}
+    for (const tab of tabs) {
+      try {
+        if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+      } catch {}
     }
+    tabs = [];
+    activeTabId = null;
     try {
       if (terminalView && !terminalView.webContents.isDestroyed()) {
         terminalView.webContents.close();
       }
     } catch {}
     terminalView = null;
-    chatViews.clear();
+    // Tear the detached editor down with the main window (never block quit here;
+    // the dirty-buffer guard above already ran).
+    mainClosePending = false;
+    if (editorWindow && !editorWindow.isDestroyed()) {
+      editorWindowAllowClose = true;
+      editorSuppressClosedEvent = true;
+      try { editorWindow.destroy(); } catch {}
+    }
+    editorWindow = null;
+    editorDetached = false;
+    editorWindowDirty = false;
     mainWindow = null;
-    chatView = null;
   });
 }
 
@@ -913,9 +1494,13 @@ ipcMain.handle('search-contents', async (_e, opts = {}) => {
 
 ipcMain.handle('build-context-pack', async (_e, opts = {}) => {
   try {
-    const wantSemantic = Boolean(
-      settings.semanticEnabled && !(opts.expand && opts.expand.semantic === false)
-    );
+    // An explicit `expand.semantic` flag wins when supplied (the Home composer
+    // and the pack overlay both send one); otherwise fall back to the persisted
+    // toggle. `false` always suppresses semantic for this request.
+    const semanticFlag = opts.expand ? opts.expand.semantic : undefined;
+    const wantSemantic = semanticFlag === undefined
+      ? settings.semanticEnabled === true
+      : semanticFlag === true;
 
     let semanticResults = null;
     if (wantSemantic) {
@@ -1126,7 +1711,10 @@ ipcMain.handle('rebuild-semantic-index', async (_e, { force = false } = {}) => {
     idx.removeListener('progress', broadcastSemanticStatus);
     idx.on('status', broadcastSemanticStatus);
     idx.on('progress', broadcastSemanticStatus);
-    const res = await idx.indexFiles(fileIndexer.index, { force: Boolean(force) });
+    // A store rejected as stale (schema/model change) leaves nothing on disk to
+    // skip against, so re-embed everything even without an explicit force.
+    const forceAll = Boolean(force) || idx.status().loaded === false;
+    const res = await idx.indexFiles(fileIndexer.index, { force: forceAll });
     return { ok: true, ...res, ...idx.status() };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
@@ -1184,12 +1772,38 @@ ipcMain.handle('download-semantic-model', async (_e, opts = {}) => {
         });
       },
     });
+
+    // The real tokenizer is a separate artifact. It is optional — the embedder
+    // falls back to a coarser hashing tokenizer — so a failure here must not
+    // fail the model install.
+    let tokenizer = null;
+    if (resolved.tokenizerUrl) {
+      try {
+        tokenizer = await downloadModel({
+          url: resolved.tokenizerUrl,
+          dest: paths.tokenizer,
+          sha256: resolved.tokenizerSha256 || null,
+          expectedBytes: opts.tokenizerExpectedBytes || resolved.tokenizerBytes,
+          onProgress: (received, total) => {
+            broadcastSemanticStatus({
+              enabled: settings.semanticEnabled === true,
+              downloading: true,
+              received,
+              total,
+            });
+          },
+        });
+      } catch (err) {
+        console.warn('[main] tokenizer download failed:', err.message);
+      }
+    }
+
     // A fresh model invalidates the old vectors.
     if (semanticIndexer) {
       try { await semanticIndexer.dispose(); } catch {}
       semanticIndexer = null;
     }
-    return { ok: true, ...result };
+    return { ok: true, ...result, tokenizer };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   }
@@ -1372,10 +1986,11 @@ const SCRAPE_LAST_ASSISTANT_JS = `(() => {
 
 ipcMain.handle('read-edits-from-chat', async () => {
   try {
-    if (!chatView || chatView.webContents.isDestroyed()) {
+    const wc = activeView();
+    if (!wc) {
       return { ok: false, error: 'Chat view not available' };
     }
-    const raw = await chatView.webContents.executeJavaScript(
+    const raw = await wc.executeJavaScript(
       SCRAPE_LAST_ASSISTANT_JS,
       true
     );
@@ -1414,7 +2029,7 @@ ipcMain.handle('apply-edits', async (_e, { edits }) => {
   try {
     const validated = validateEdits(edits, allSourcePaths());
     // Blocks apply independently; invalid ones are reported, not fatal.
-    const results = applyEdits(validated.edits);
+    const results = applyEdits(validated.edits, allSourcePaths());
     // applyEdits reports the original (possibly relative) `file` plus the
     // resolved `absPath`; the edit set stores absolute paths.
     for (const r of results) if (r.ok) editSet.delete(r.absPath || r.file);
@@ -1448,7 +2063,7 @@ ipcMain.handle('reset-edit-prompt', () => {
 
 // Built-ins first (in a stable order), then user prompts, filtered by scope.
 ipcMain.handle('list-prompts', (_e, scope) => {
-  const want = scope === 'pack' ? 'pack' : (scope === 'edit' ? 'edit' : null);
+  const want = scope === 'pack' || scope === 'edit' || scope === 'general' ? scope : null;
   const builtins = BUILTIN_PROMPTS
     .filter((p) => !want || p.scope === want)
     .map((p) => ({ ...p }));
@@ -1459,7 +2074,7 @@ ipcMain.handle('list-prompts', (_e, scope) => {
 });
 
 ipcMain.handle('save-prompt', (_e, payload = {}) => {
-  const scope = payload.scope === 'pack' ? 'pack' : 'edit';
+  const scope = payload.scope === 'pack' || payload.scope === 'general' ? payload.scope : 'edit';
   const name = typeof payload.name === 'string' && payload.name.trim()
     ? payload.name.trim()
     : 'Untitled';
@@ -1548,6 +2163,43 @@ ipcMain.handle('set-refine-prompts', (_e, on) => {
   return settings.refinePrompts;
 });
 
+// ---------- IPC: Opt-in response watcher ----------
+
+// When enabled, each chat preload watches the newest assistant message for a
+// quiet period and sends a content-free `chat-response-complete`. Main forwards
+// a notice to the UI so the user can review it — nothing is scraped or applied
+// until they explicitly pull it. The manual "Pull from chat" path always works.
+function broadcastWatchResponses() {
+  const on = settings.watchResponses === true;
+  for (const tab of tabs) {
+    const wc = viewForTab(tab);
+    if (wc && typeof wc.send === 'function') {
+      try { wc.send('libreide-watch-responses', on); } catch {}
+    }
+  }
+}
+
+ipcMain.handle('get-watch-responses', () => settings.watchResponses === true);
+
+ipcMain.handle('set-watch-responses', (_e, on) => {
+  settings.watchResponses = Boolean(on);
+  saveSettings();
+  broadcastWatchResponses();
+  return settings.watchResponses;
+});
+
+// Only accept the signal from a live chat tab's WebContents; a stray renderer
+// cannot spoof a detection.
+ipcMain.on('chat-response-complete', (event, payload = {}) => {
+  if (settings.watchResponses !== true) return;
+  const tab = tabs.find((t) => t.kind === 'chat' && viewForTab(t) === event.sender);
+  if (!tab) return;
+  const service = payload && typeof payload.service === 'string' ? payload.service : tab.service;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('chat-response-detected', { service, tabId: tab.id });
+  }
+});
+
 // Expand `replace-in-sources` blocks into ordinary per-file edits. When files
 // are tagged in Edit mode, the rename is confined to that tagged set so the
 // file-specific intent is preserved; otherwise every indexed file is eligible
@@ -1595,12 +2247,20 @@ ipcMain.handle('preview-edits', async (_e, raw) => {
 });
 
 // Apply the parsed reply. Blocks are independent: valid ones apply even when
-// others fail, and the response enumerates what happened per block.
-ipcMain.handle('apply-edits-from-text', async (_e, raw) => {
+// others fail, and the response enumerates what happened per block. An optional
+// `overrides` map (absPath -> final content) carries manual edits made in the
+// merge review and is written instead of the block's own ops.
+ipcMain.handle('apply-edits-from-text', async (_e, payload) => {
   try {
+    const raw = typeof payload === 'string' ? payload : payload && payload.raw;
+    const overrides = payload && typeof payload === 'object' && payload.overrides
+      && typeof payload.overrides === 'object'
+      ? payload.overrides
+      : null;
     const parsed = parseValidateFromText(raw);
     if (parsed.error) return { ok: false, error: parsed.error };
 
+    const workspaces = allSourcePaths();
     const validated = parsed.validated.edits;
     const results = [];
     for (const e of validated) {
@@ -1608,7 +2268,13 @@ ipcMain.handle('apply-edits-from-text', async (_e, raw) => {
         results.push({ file: e.file, ok: false, error: e.error, action: e.action });
         continue;
       }
-      results.push(applyOne(e));
+      const override = overrides && e.absPath
+        && Object.prototype.hasOwnProperty.call(overrides, e.absPath)
+        ? overrides[e.absPath]
+        : undefined;
+      results.push(typeof override === 'string'
+        ? applyContentOverride(e, override, workspaces)
+        : applyOne(e, workspaces));
     }
 
     for (const r of results) if (r.ok) editSet.delete(r.absPath || r.file);
@@ -1633,6 +2299,14 @@ ipcMain.handle('apply-edits-from-text', async (_e, raw) => {
 // Focus the active chat composer and insert the given text at the caret.
 // Mirrors the insertion logic in chat-preload.js, which cannot be reached from
 // the renderer because the chat view is a separate WebContentsView.
+//
+// Two paths: (1) a native `webContents.insertText` after focusing the composer
+// in-page, which feeds the page a real input event without per-character
+// keypress synthesis or touching the system clipboard; (2) the JS `execCommand`
+// fallback, which is also what keeps the test stub (no `insertText`) working.
+const COMPOSER_CANDIDATES =
+  'textarea, input[type="text"], [contenteditable="true"], [role="textbox"]';
+
 function buildInsertIntoChatScript(text) {
   const serialized = JSON.stringify(text);
   return `(() => {
@@ -1644,7 +2318,7 @@ function buildInsertIntoChatScript(text) {
       return el.isContentEditable;
     };
     const candidates = Array.from(document.querySelectorAll(
-      'textarea, input[type="text"], [contenteditable="true"], [role="textbox"]'
+      '${COMPOSER_CANDIDATES}'
     )).filter((el) => isEditable(el) && el.offsetParent !== null);
     if (candidates.length === 0) return { ok: false, error: 'No chat input found' };
     const el = candidates[candidates.length - 1];
@@ -1670,21 +2344,221 @@ function buildInsertIntoChatScript(text) {
   })()`;
 }
 
-ipcMain.handle('insert-into-chat', async (_e, text) => {
+// Focus the composer and park the caret at the end. Returns true only when a
+// visible, editable composer was found and focused, so the caller knows the
+// subsequent native insert has a target. Focus can lag by a microtask in some
+// SPAs, so we yield once before letting the caller type.
+const FOCUS_COMPOSER_JS = `(() => {
+  const isEditable = (el) => {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT' && el.type === 'text') return true;
+    return el.isContentEditable;
+  };
+  const candidates = Array.from(document.querySelectorAll(
+    '${COMPOSER_CANDIDATES}'
+  )).filter((el) => isEditable(el) && el.offsetParent !== null);
+  if (candidates.length === 0) return false;
+  const el = candidates[candidates.length - 1];
+  el.focus();
+  if (typeof el.setSelectionRange === 'function') {
+    const n = (el.value || '').length;
+    try { el.setSelectionRange(n, n); } catch {}
+  } else if (document.activeElement === el) {
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+  }
+  return document.activeElement === el;
+})()`;
+
+// Collapse whitespace/zero-widths so an editor that rewrites newlines or
+// inserts soft breaks still matches the text we asked it to hold.
+function normalizeForMatch(text) {
+  return String(text == null ? '' : text)
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Whether the newest visible composer already holds `text`. Returns true/false
+// when the page can be inspected, or null when it cannot (test stub / no frame
+// yet). Used to confirm an insertion survived an SPA re-render before we stop.
+async function composerContainsText(wc, text) {
+  if (!wc || (wc.isDestroyed && wc.isDestroyed())) return false;
+  const needle = normalizeForMatch(text);
+  if (!needle) return false;
+  const js = `(() => {
+    const norm = (s) => String(s == null ? '' : s)
+      .replace(/[\\u200B-\\u200D\\uFEFF]/g, '')
+      .replace(/\\s+/g, ' ')
+      .trim();
+    const isEditable = (el) => {
+      if (!el) return false;
+      if (el.tagName === 'TEXTAREA') return true;
+      if (el.tagName === 'INPUT' && el.type === 'text') return true;
+      return el.isContentEditable;
+    };
+    const candidates = Array.from(document.querySelectorAll(
+      '${COMPOSER_CANDIDATES}'
+    )).filter((el) => isEditable(el) && el.offsetParent !== null);
+    if (candidates.length === 0) return false;
+    const el = candidates[candidates.length - 1];
+    const raw = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+      ? el.value
+      : (el.innerText || el.textContent || '');
+    return norm(raw).includes(${JSON.stringify(needle)});
+  })()`;
   try {
-    if (typeof text !== 'string' || !text.trim()) {
-      return { ok: false, error: 'Nothing to insert' };
+    const r = await wc.executeJavaScript(js, true);
+    if (r == null) return null;
+    return r === true;
+  } catch {
+    // Frame mid-swap: not ready to tell; report "not present" so the caller
+    // re-enters the wait/insert loop rather than declaring success early.
+    return false;
+  }
+}
+
+async function insertIntoWc(wc, text, { skipIfPresent = false } = {}) {
+  if (!wc || (wc.isDestroyed && wc.isDestroyed())) {
+    return { ok: false, error: 'Chat view not available' };
+  }
+
+  // Retry guard: when a caller may insert more than once (the from-Home settle
+  // loop), don't duplicate text that is already sitting in the composer.
+  if (skipIfPresent && (await composerContainsText(wc, text)) === true) {
+    return { ok: true, method: 'already', already: true };
+  }
+
+  // Preferred: native insert. This avoids `execCommand` (which some editors
+  // ignore) and the system clipboard. Bounded so a slow page can't hang us.
+  if (typeof wc.insertText === 'function') {
+    try {
+      if (typeof wc.focus === 'function') wc.focus();
+      const focused = await Promise.race([
+        wc.executeJavaScript(FOCUS_COMPOSER_JS, true),
+        new Promise((resolve) => setTimeout(() => resolve(undefined), 1000)),
+      ]);
+      if (focused === true) {
+        // One microtask/tick so Chromium commits the focus change.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        wc.insertText(text);
+        return { ok: true, method: 'insertText' };
+      }
+    } catch {
+      // Fall through to the JS path.
     }
-    const view = chatViews.get(settings.activeService);
-    const wc = view && view.webContents;
-    if (!wc || wc.isDestroyed()) {
-      return { ok: false, error: 'Chat view not available' };
-    }
+  }
+
+  try {
     const res = await wc.executeJavaScript(buildInsertIntoChatScript(text), true);
-    return res && typeof res === 'object' ? res : { ok: true };
+    return res && typeof res === 'object' ? res : { ok: true, method: 'script' };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   }
+}
+
+// True once a visible, editable composer exists in the page. Mirrors the input
+// detection used by the insertion script.
+const COMPOSER_READY_JS = `(() => {
+  const isEditable = (el) => {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT' && el.type === 'text') return true;
+    return el.isContentEditable;
+  };
+  return Array.from(document.querySelectorAll(
+    'textarea, input[type="text"], [contenteditable="true"], [role="textbox"]'
+  )).some((el) => isEditable(el) && el.offsetParent !== null);
+})()`;
+
+// Poll until the freshly-opened tab has a usable composer, then (for services
+// that need it) fire the new-chat shortcut. Bounded so it can never hang.
+const newChatShortcutFired = new WeakSet();
+async function waitForComposer(wc, service, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  const shortcut = newChatShortcut(service);
+  let ready = false;
+  while (Date.now() < deadline) {
+    try {
+      const r = await wc.executeJavaScript(COMPOSER_READY_JS, true);
+      // `null`/`undefined` means readiness cannot be verified (e.g. test stub).
+      if (r === true || r == null) { ready = true; break; }
+    } catch {
+      // A freshly created view may not have a frame yet (or is swapping it mid
+      // navigation). That is *not* readiness — keep polling until the deadline.
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  if (ready && shortcut && typeof wc.sendInputEvent === 'function' &&
+      !newChatShortcutFired.has(wc)) {
+    newChatShortcutFired.add(wc);
+    try {
+      if (typeof wc.focus === 'function') wc.focus();
+      const key = { keyCode: shortcut.keyCode, modifiers: shortcut.modifiers };
+      wc.sendInputEvent({ type: 'keyDown', ...key });
+      wc.sendInputEvent({ type: 'keyUp', ...key });
+      await new Promise((r) => setTimeout(r, 250));
+    } catch {}
+  }
+  return ready;
+}
+
+// Insert `text` and keep at it until the composer has held it for a short settle
+// window. Freshly opened SPAs often render a skeleton composer that is replaced
+// (wiping anything typed into it) once the app hydrates; a one-shot insert lands
+// in the skeleton and the real chat ends up empty. Waiting for stability makes
+// the insert survive that re-render.
+async function submitPromptInsert(wc, service, text, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  const SETTLE_MS = 700;
+  let stableSince = 0;
+  let inserted = { ok: false };
+
+  while (Date.now() < deadline) {
+    const present = await composerContainsText(wc, text);
+    if (present == null) {
+      // Unverifiable (test stub): fall back to a single insert and trust it.
+      return inserted.ok ? inserted : insertIntoWc(wc, text);
+    }
+    if (!present) {
+      stableSince = 0;
+      await waitForComposer(wc, service, 3000);
+      inserted = await insertIntoWc(wc, text, { skipIfPresent: true });
+      await new Promise((r) => setTimeout(r, 200));
+      continue;
+    }
+    if (!stableSince) stableSince = Date.now();
+    if (Date.now() - stableSince >= SETTLE_MS) {
+      return { ok: true, method: inserted.method };
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  if (inserted.ok) return { ok: true, method: inserted.method };
+  return { ok: false, error: 'Prompt did not stick in the chat composer' };
+}
+
+ipcMain.handle('insert-into-chat', async (_e, payload) => {
+  // Back-compat: a bare string inserts verbatim. An object may request
+  // sanitization (redact + summarize) for app-generated payloads.
+  const text = typeof payload === 'string' ? payload : payload && payload.text;
+  const sanitize = Boolean(payload && typeof payload === 'object' && payload.sanitize);
+  if (typeof text !== 'string' || !text.trim()) {
+    return { ok: false, error: 'Nothing to insert' };
+  }
+  const finalText = sanitize ? formatForChat(text).text : text;
+  return insertIntoWc(activeView(), finalText);
+});
+
+// Preview the sanitized payload without sending it anywhere.
+ipcMain.handle('format-for-chat', (_e, payload) => {
+  const text = typeof payload === 'string' ? payload : payload && payload.text;
+  if (typeof text !== 'string') return { ok: false, error: 'Nothing to format' };
+  const res = formatForChat(text, typeof payload === 'object' && payload ? payload : {});
+  return { ok: true, ...res };
 });
 
 // ---------- IPC: CDP File Attachment (driver + adapter registry) ----------
@@ -1695,13 +2569,14 @@ ipcMain.handle('attach-file', async (_event, payload) => {
 
   if (!filePath) return { success: false, error: 'No file path supplied' };
 
-  const view = chatViews.get(settings.activeService);
-  const wc = view && view.webContents;
-  if (!wc || wc.isDestroyed()) {
+  const tab = activeTab();
+  const service = tab && tab.kind === 'chat' ? tab.service : settings.activeService;
+  const wc = wcForService(service);
+  if (!wc) {
     return { success: false, error: 'Chat view not available' };
   }
 
-  return attachFileToService(wc, settings.activeService, filePath);
+  return attachFileToService(wc, service, filePath);
 });
 
 // ---------- IPC: Sources & File Selection ----------
@@ -1853,21 +2728,114 @@ ipcMain.handle('remove-workspace', async (_e, workspacePath) => {
   return allSourcePaths();
 });
 
-// ---------- IPC: Service Switching ----------
+// ---------- IPC: Service Switching (legacy shim over tabs) ----------
 
 ipcMain.handle('switch-service', async (_e, service) => {
   if (!CHAT_URLS[service]) {
     return { success: false, error: `Unknown service: ${service}` };
   }
-  const target = service;
-  if (target === settings.activeService) return { success: true, activeService: target };
-
-  setActiveService(target);
-
-  return { success: true, activeService: target };
+  const at = activeTab();
+  if (at && at.kind === 'chat' && at.service === service) {
+    return { success: true, activeService: service };
+  }
+  switchToService(service);
+  return { success: true, activeService: service };
 });
 
 ipcMain.handle('get-active-service-setting', () => settings.activeService);
+
+// ---------- IPC: Tabs (Home + browser-style strip) ----------
+
+ipcMain.handle('tabs-list', () => ({ tabs: tabsPayload() }));
+
+ipcMain.handle('tab-create', (_e, payload = {}) => {
+  const service = typeof payload === 'string' ? payload : payload.service;
+  if (!service || service === 'home') {
+    const tab = openHomeTab();
+    return { success: true, tab: { id: tab.id, kind: 'home' }, tabs: tabsPayload() };
+  }
+  if (!CHAT_URLS[service]) {
+    return { success: false, error: `Unknown service: ${service}`, tabs: tabsPayload() };
+  }
+  const tab = createChatTab(service, { activate: true });
+  return { success: true, tab: { id: tab.id, service }, tabs: tabsPayload() };
+});
+
+ipcMain.handle('open-home', () => {
+  const tab = openHomeTab();
+  return { success: true, tab: { id: tab.id }, tabs: tabsPayload() };
+});
+
+ipcMain.handle('tab-activate', (_e, id) => {
+  const ok = activateTab(id);
+  return { success: ok, tabs: tabsPayload() };
+});
+
+ipcMain.handle('tab-close', (_e, id) => {
+  const ok = closeTabById(id);
+  return { success: ok, tabs: tabsPayload() };
+});
+
+ipcMain.handle('get-tab-history', () => ({ items: tabHistoryPayload() }));
+
+ipcMain.handle('route-prompt', (_e, payload = {}) => {
+  const prompt = typeof payload === 'string' ? payload : payload.prompt;
+  const fallback = (payload && payload.fallback) || settings.activeService;
+  return { ok: true, ...routePrompt(prompt || '', { available: SERVICE_ORDER, fallback }) };
+});
+
+// Resolve the service, turn the active Home tab (or a new tab) into a chat,
+// wait for its composer, then insert the combined pack + prompt (insert-only).
+ipcMain.handle('submit-prompt', async (_e, payload = {}) => {
+  const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
+  const packText = typeof payload.packText === 'string' ? payload.packText : '';
+  const combined = [packText, prompt].filter((s) => s && s.trim()).join('\n\n').trim();
+  if (!combined) return { ok: false, error: 'Nothing to send', tabs: tabsPayload() };
+
+  const requested = payload.service && payload.service !== 'auto' ? payload.service : null;
+  let service = requested;
+  let reason = requested ? 'chosen service' : '';
+  if (!service) {
+    const r = routePrompt(prompt || packText, { available: SERVICE_ORDER, fallback: settings.activeService });
+    service = r.service;
+    reason = r.reason;
+  }
+  if (!CHAT_URLS[service]) {
+    return { ok: false, error: `Unknown service: ${service}`, tabs: tabsPayload() };
+  }
+
+  let tab = activeTab();
+  if (!tab || tab.kind !== 'home') {
+    tab = createChatTab(service, { activate: true });
+  } else {
+    // The Home tab navigates into the chat in place.
+    tab.kind = 'chat';
+    tab.service = service;
+    tab.url = '';
+    tab.hibernated = false;
+    activeTabId = tab.id;
+    ensureTabView(tab);
+    settings.activeService = service;
+    saveSettings();
+    enforceHibernate();
+    layoutChatViews();
+    broadcastRecents();
+    broadcastTabs();
+  }
+  if (!tab) return { ok: false, error: 'Could not open a chat tab', tabs: tabsPayload() };
+
+  const wc = viewForTab(tab);
+  if (!wc) return { ok: false, error: 'Chat view unavailable', tabs: tabsPayload() };
+
+  const res = await submitPromptInsert(wc, service, combined);
+  return {
+    ok: Boolean(res && res.ok),
+    service,
+    reason,
+    error: res && res.error,
+    tabs: tabsPayload(),
+  };
+});
 
 // ---------- IPC: Quick bar (new chat + recent conversations) ----------
 
@@ -1886,24 +2854,37 @@ ipcMain.handle('open-conversation', async (_e, payload = {}) => {
   if (!matchConversation(service, url)) {
     return { success: false, error: 'Not a valid conversation URL' };
   }
-  if (service !== settings.activeService) setActiveService(service);
 
-  const view = chatViews.get(service);
-  const wc = view && view.webContents;
-  if (!wc || (wc.isDestroyed && wc.isDestroyed())) {
+  // Reuse an already-open tab on this URL, else open a new tab.
+  let tab = tabs.find((t) => t.kind === 'chat' && t.service === service && t.url === url);
+  if (tab) {
+    activateTab(tab.id);
+  } else {
+    tab = createChatTab(service, { activate: true, url });
+    if (tab) tab.url = url;
+  }
+
+  const wc = tab ? viewForTab(tab) : null;
+  if (!wc) {
     return { success: false, error: 'Chat view unavailable' };
   }
-  await wc.loadURL(url);
+  try {
+    if (!wc.getURL || wc.getURL() !== url) await wc.loadURL(url);
+  } catch {}
   return { success: true, service, url };
 });
 
 ipcMain.handle('new-chat', async (_e, serviceArg) => {
   const service = CHAT_URLS[serviceArg] ? serviceArg : settings.activeService;
-  if (service !== settings.activeService) setActiveService(service);
+  const active = activeTab();
+  let tab = active && active.kind === 'chat' && active.service === service
+    ? active
+    : chatTabsFor(service)[0];
+  if (!tab) tab = createChatTab(service, { activate: true });
+  else activateTab(tab.id);
 
-  const view = chatViews.get(service);
-  const wc = view && view.webContents;
-  if (!wc || (wc.isDestroyed && wc.isDestroyed())) {
+  const wc = viewForTab(tab);
+  if (!wc) {
     return { success: false, error: 'Chat view unavailable' };
   }
 
@@ -1921,6 +2902,7 @@ ipcMain.handle('new-chat', async (_e, serviceArg) => {
   const url = newChatUrl(service);
   if (!url) return { success: false, error: `No new-chat URL for ${service}` };
   await wc.loadURL(url);
+  tab.url = url;
   return { success: true, service, mode: 'url', url };
 });
 
@@ -1951,6 +2933,139 @@ ipcMain.handle('get-side-panel-width', () => {
   return sidePanelWidthFor(settings.sidePanelWidth, width);
 });
 
+// ---------- IPC: Detached code editor ----------
+
+// Phase 1 of a pop-out: stash the buffer and open the window. The window calls
+// editor-window-ready once its CodeMirror view is mounted, and main then acks
+// the main renderer so it can safely unmount the inline editor (phase 2).
+ipcMain.handle('editor-popout', (_e, state = {}) => {
+  try {
+    pendingEditorHandoff = serializeEditorState(state);
+    createEditorWindow();
+    focusEditorWindow();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+ipcMain.handle('editor-window-initial-state', () => (
+  pendingEditorHandoff
+    || { path: null, content: '', dirty: false, cursor: { line: 1, col: 1 }, scroll: { top: 0, left: 0 } }
+));
+
+ipcMain.handle('editor-window-ready', () => {
+  editorDetached = true;
+  const initial = pendingEditorHandoff || {};
+  editorWindowDirty = initial.dirty === true;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('editor-popout-ack', { path: initial.path || null });
+    } catch {}
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('editor-window-state', (_e, state = {}) => {
+  editorWindowDirty = Boolean(state && state.dirty);
+  return true;
+});
+
+// Route an "open in editor" request to the detached window (used while popped
+// out). Main reads the file so the window does not need its own read bridge.
+ipcMain.handle('editor-open-file', async (_e, filePath, line) => {
+  if (!editorWindow || editorWindow.isDestroyed()) return { ok: false, error: 'No editor window' };
+  try {
+    const abs = path.resolve(filePath);
+    if (!isInsideWorkspace(abs, allSourcePaths())) {
+      return { ok: false, error: 'Path outside workspace' };
+    }
+    const stat = await fs.promises.stat(abs);
+    if (stat.size > MAX_SAVE_FILE_BYTES) {
+      return { ok: false, error: 'File too large to open (>10 MB)' };
+    }
+    const content = await fs.promises.readFile(abs, 'utf-8');
+    // `line` is 1-based; the window clamps it. No `scroll`, so the window
+    // centers the requested line instead of restoring a stale viewport.
+    editorWindow.webContents.send('editor-window-load', {
+      path: abs,
+      content,
+      dirty: false,
+      cursor: { line: Math.max(1, Number(line) || 1), col: 1 },
+    });
+    focusEditorWindow();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+ipcMain.handle('editor-save', async (_e, payload = {}) => {
+  try {
+    const { filePath, content } = payload;
+    if (typeof filePath !== 'string' || typeof content !== 'string') {
+      return { ok: false, error: 'Invalid payload' };
+    }
+    const abs = path.resolve(filePath);
+    if (!isInsideWorkspace(abs, allSourcePaths())) {
+      return { ok: false, error: 'Path outside workspace' };
+    }
+    if (Buffer.byteLength(content, 'utf8') > MAX_SAVE_FILE_BYTES) {
+      return { ok: false, error: 'Content too large to save (>10 MB)' };
+    }
+    const stat = await fs.promises.stat(abs).catch(() => null);
+    if (!stat || !stat.isFile()) return { ok: false, error: 'Target is not a file' };
+    await fs.promises.writeFile(abs, content, 'utf-8');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// Phase 1 of a dock: hand the buffer back to the main renderer. The window is
+// not closed until the renderer acks (editor-dock-ack) that its inline editor
+// is mounted, so a stalled IPC never loses the buffer.
+ipcMain.handle('editor-dock', (_e, state = {}) => {
+  const serialized = serializeEditorState(state);
+  editorWindowDirty = serialized.dirty;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send('editor-reattach', serialized); } catch {}
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('editor-dock-ack', () => {
+  editorDetached = false;
+  editorWindowDirty = false;
+  editorSuppressClosedEvent = true;
+  if (editorWindow && !editorWindow.isDestroyed()) {
+    editorWindowAllowClose = true;
+    editorWindow.close();
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('editor-window-confirm-close', () => {
+  editorWindowAllowClose = true;
+  editorWindowDirty = false;
+  if (editorWindow && !editorWindow.isDestroyed()) editorWindow.close();
+  return true;
+});
+
+// The user dismissed the discard prompt during a quit; cancel the pending
+// main-window close so it does not fire when the editor is closed later.
+ipcMain.handle('editor-window-cancel-close', () => {
+  mainClosePending = false;
+  return true;
+});
+
+ipcMain.handle('editor-focus', () => focusEditorWindow());
+
+ipcMain.handle('editor-state', () => ({
+  detached: editorDetached,
+  open: Boolean(editorWindow && !editorWindow.isDestroyed()),
+}));
+
 // ---------- IPC: Terminal ----------
 
 function sendToTerminal(channel, payload) {
@@ -1962,6 +3077,8 @@ ipcMain.handle('terminal-get-state', () => terminalState());
 
 ipcMain.handle('terminal-set-open', (_e, open) => setTerminalOpen(open));
 
+ipcMain.handle('terminal-toggle', () => toggleTerminal());
+
 ipcMain.handle('terminal-set-height', (_e, height, persist = true) => {
   const { height: winHeight } = mainWindow
     ? mainWindow.getContentBounds()
@@ -1969,6 +3086,7 @@ ipcMain.handle('terminal-set-height', (_e, height, persist = true) => {
   settings.terminalHeight = clampTerminalHeight(height, winHeight);
   if (persist) saveSettings();
   layoutTerminalView();
+  nudgeTerminalView();
   pushTerminalState();
   return settings.terminalHeight;
 });
@@ -2042,7 +3160,7 @@ ipcMain.on('chat-credentials-captured', async (_e, { service, email, password })
     message: `Save password for ${label}?`,
     detail:
       `Username: ${email}\n\n` +
-      'Aide will store it encrypted on this computer and fill it in next time.',
+      'LibreIDE will store it encrypted on this computer and fill it in next time.',
   };
 
   savePromptOpen = true;
@@ -2071,33 +3189,45 @@ ipcMain.on('chat-credentials-captured', async (_e, { service, email, password })
 });
 
 ipcMain.handle('autofill-active', async () => {
-  const wc = chatViews.get(settings.activeService)?.webContents;
-  if (!wc || wc.isDestroyed()) return { ok: false, error: 'No active view' };
-  await tryAutofill(settings.activeService, wc);
+  const at = activeTab();
+  const service = at && at.kind === 'chat' ? at.service : settings.activeService;
+  const wc = wcForService(service);
+  if (!wc) return { ok: false, error: 'No active view' };
+  await tryAutofill(service, wc);
   return { ok: true };
 });
 
 // ---------- App Lifecycle ----------
 
 // Read/write observation surface used only by the Playwright E2E suite. Gated
-// behind AIDE_TEST so it never exists in a normal run.
+// behind LIBREIDE_TEST so it never exists in a normal run.
 if (TEST_MODE) {
-  global.__aideTestHooks = {
+  global.__libreideTestHooks = {
     recents: (service) => recentConversationsFor(service || settings.activeService),
     recordNavigation: (service, url) => {
       recordConversation(service, url);
+      pushTabHistory(service, url);
       return recentConversationsFor(service);
     },
+    // Open/activate a service tab the way the toolbar's dropdown + button would.
+    openService: (service) => switchToService(service),
+    openHome: () => openHomeTab().id,
     state: () => ({
       chatVisible,
       sidePanelVisible,
       activeService: settings.activeService,
-      chatServices: [...chatViews.keys()],
-      bounds: Object.fromEntries(
-        [...chatViews]
-          .filter(([, v]) => !v.webContents.isDestroyed())
-          .map(([s, v]) => [s, v.getBounds()])
-      ),
+      activeTabId,
+      activeTabKind: activeTab() ? activeTab().kind : null,
+      tabs: tabsPayload(),
+      chatServices: [...new Set(
+        tabs.filter((t) => t.kind === 'chat').map((t) => t.service)
+      )],
+      // Service-keyed bounds for the active tab (back-compat for older specs).
+      bounds: (() => {
+        const at = activeTab();
+        if (!at || at.kind !== 'chat' || !at.view || at.view.webContents.isDestroyed()) return {};
+        return { [at.service]: at.view.getBounds() };
+      })(),
       terminalOpen,
       terminalBounds:
         terminalView &&
@@ -2105,6 +3235,9 @@ if (TEST_MODE) {
         typeof terminalView.getBounds === 'function'
           ? terminalView.getBounds()
           : null,
+      editorDetached,
+      editorWindowOpen: Boolean(editorWindow && !editorWindow.isDestroyed()),
+      editorWindowDirty,
     }),
     fixtures: () => CHAT_URLS,
     resize: (width, height) => {
@@ -2113,16 +3246,16 @@ if (TEST_MODE) {
       return true;
     },
     attach: (service, filePath) => {
-      const v = chatViews.get(service);
-      if (!v || v.webContents.isDestroyed()) {
+      const wc = wcForService(service);
+      if (!wc) {
         return Promise.resolve({ success: false, error: 'Chat view not available' });
       }
-      return attachFileToService(v.webContents, service, filePath);
+      return attachFileToService(wc, service, filePath);
     },
     evalChat: (service, expression) => {
-      const v = chatViews.get(service);
-      if (!v || v.webContents.isDestroyed()) return Promise.resolve(null);
-      return v.webContents.executeJavaScript(expression, true).catch(() => null);
+      const wc = wcForService(service);
+      if (!wc) return Promise.resolve(null);
+      return wc.executeJavaScript(expression, true).catch(() => null);
     },
   };
 }
@@ -2132,9 +3265,16 @@ app.whenReady().then(() => {
     try {
       const backend = safeStorage.getSelectedStorageBackend?.();
       if (backend === 'basic_text') {
+        // No Secret Service/KWallet on this host (or the requested store was
+        // unavailable). Electron reports isEncryptionAvailable() === false for
+        // basic_text unless we explicitly opt into the v10 plain-text scheme,
+        // so without this call credential saving would be silently refused.
+        // We accept the weaker hardcoded-key encryption rather than dropping
+        // persistence entirely.
+        safeStorage.setUsePlainTextEncryption(true);
         console.warn(
-          '[creds] No OS keyring detected; safeStorage is using the weak ' +
-            '"basic_text" backend. Saved credentials are only weakly encrypted.'
+          '[creds] No OS keyring detected; credentials will be saved with ' +
+            'only weak (hardcoded-key) encryption.'
         );
       }
     } catch {}

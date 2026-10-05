@@ -19,6 +19,10 @@ async function boot(activeService = 'deepseek') {
   app = await launchMain({
     settings: { workspaces: [ws], activeService, sidePanelWidth: null },
   });
+  // Tabs are opened on demand now; attach targets the active chat tab.
+  if (activeService !== 'bogus' && global.__libreideTestHooks) {
+    global.__libreideTestHooks.openService(activeService);
+  }
   return `${ws}/note.txt`;
 }
 

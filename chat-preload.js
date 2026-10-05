@@ -12,10 +12,10 @@ function arg(prefix) {
 // This repairs the JS-side `navigator.userAgentData` so the two cannot
 // disagree. It is injected into the page's main world before any page script
 // runs and leaves no globals behind — it only redefines a prototype accessor.
-// The script is base64-encoded in `--aide-ua-data` because a sandboxed preload
+// The script is base64-encoded in `--libreide-ua-data` because a sandboxed preload
 // cannot `require` local modules.
 (function installIdentity() {
-  const encoded = arg('--aide-ua-data=');
+  const encoded = arg('--libreide-ua-data=');
   if (!encoded) return;
   try {
     const code = typeof atob === 'function'
@@ -30,9 +30,9 @@ function arg(prefix) {
 // ---------- Credential autofill + capture (isolated world) ----------
 // All of this runs in the isolated preload world. The page cannot read these
 // values or reach ipcRenderer, so there is no window.postMessage/nonce bridge
-// and no `window.__aide*` globals for a site to fingerprint.
+// and no `window.__libreide*` globals for a site to fingerprint.
 (function credentialBridge() {
-  const SERVICE = arg('--aide-service=');
+  const SERVICE = arg('--libreide-service=');
   if (!SERVICE) return;
 
   const EMAIL_SEL =
@@ -163,7 +163,7 @@ function arg(prefix) {
     }, true);
   }
 
-  ipcRenderer.on('aide-autofill', (_e, next) => {
+  ipcRenderer.on('libreide-autofill', (_e, next) => {
     creds = next || null;
     if (autofillTimer) clearInterval(autofillTimer);
     fillNow();
@@ -192,7 +192,7 @@ let searchGeneration = 0;
 let dropdownItems = [];
 let lastResultsSig = '';
 
-if (arg('--aide-debug=')) console.log('[LC] chat-preload loaded, url =', location.href);
+if (arg('--libreide-debug=')) console.log('[LC] chat-preload loaded, url =', location.href);
 
 // ---------- Theme detection ----------
 
@@ -738,3 +738,135 @@ function removeQueryFromInput(inputEl) {
     inputEl.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
+
+// ---------- Opt-in response watcher (isolated world) ----------
+// When enabled, watch the newest assistant message for a quiet period (streaming
+// stopped) and tell main to scrape it once. No content is sent and no global is
+// exposed; the actual scrape stays behind the existing manual/preview action and
+// remains a single executeJavaScript call per completed reply.
+//
+// The debounce uses a single timer handle that is cleared on every mutation, so
+// a fast stream never piles up scheduled callbacks. The whole watcher is
+// visibility-gated: a background tab stops observing and cancels its timer.
+(function responseWatcher() {
+  const SERVICE = arg('--libreide-service=');
+  if (!SERVICE) return;
+
+  const QUIET_MS = 700;
+  const MIN_CHARS = 12;
+  const ASSISTANT_SELECTORS = [
+    '[data-message-author-role="assistant"]',
+    '[data-role="assistant"]',
+    '[class*="assistant"] [class*="markdown"]',
+  ];
+  const FALLBACK_SELECTORS = [
+    '[class*="ds-markdown"]',
+    'message-content',
+    '[class*="message-content"]',
+    '.prose',
+  ];
+
+  let enabled = arg('--libreide-watch-responses=') === '1';
+  let observer = null;
+  let bootObserver = null;
+  let quietTimer = null;
+  let watching = null;
+  const signaled = new WeakSet();
+
+  function newestAssistantNode() {
+    for (const sel of ASSISTANT_SELECTORS) {
+      const nodes = document.querySelectorAll(sel);
+      if (nodes.length) return nodes[nodes.length - 1];
+    }
+    for (const sel of FALLBACK_SELECTORS) {
+      const nodes = document.querySelectorAll(sel);
+      if (nodes.length) return nodes[nodes.length - 1];
+    }
+    return null;
+  }
+
+  function onQuiet() {
+    quietTimer = null;
+    if (!enabled || document.visibilityState !== 'visible') return;
+    const node = newestAssistantNode();
+    if (!node || signaled.has(node)) return;
+    const text = (node.innerText || node.textContent || '').trim();
+    if (text.length < MIN_CHARS) return;
+    signaled.add(node);
+    try {
+      ipcRenderer.send('chat-response-complete', { service: SERVICE });
+    } catch {}
+  }
+
+  function onMutation() {
+    if (!enabled || document.visibilityState !== 'visible') return;
+    // The site may replace or re-wrap the streaming node mid-stream; re-check
+    // that we are still observing the newest one before considering it done.
+    const current = newestAssistantNode();
+    if (current && current !== watching) arm(current);
+    if (quietTimer) clearTimeout(quietTimer);
+    quietTimer = setTimeout(onQuiet, QUIET_MS);
+  }
+
+  function arm(node) {
+    if (!node) return;
+    if (observer) observer.disconnect();
+    watching = node;
+    observer = new MutationObserver(onMutation);
+    observer.observe(node, { childList: true, subtree: true, characterData: true });
+    // The node may already hold text when we start watching it (enabling the
+    // watcher mid-conversation, or a reply created in one synchronous write).
+    // Treat arming as activity so a quiet check still runs.
+    if (enabled) {
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(onQuiet, QUIET_MS);
+    }
+  }
+
+  function start() {
+    if (!enabled || document.visibilityState !== 'visible') return;
+    const node = newestAssistantNode();
+    if (node) {
+      arm(node);
+      return;
+    }
+    // No message yet: wait (once) for the first one to be inserted.
+    if (!bootObserver && document.body) {
+      bootObserver = new MutationObserver(() => {
+        const found = newestAssistantNode();
+        if (!found) return;
+        bootObserver.disconnect();
+        bootObserver = null;
+        if (enabled && document.visibilityState === 'visible') arm(found);
+      });
+      bootObserver.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  function stop() {
+    if (observer) { observer.disconnect(); observer = null; }
+    if (bootObserver) { bootObserver.disconnect(); bootObserver = null; }
+    if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+    watching = null;
+  }
+
+  ipcRenderer.on('libreide-watch-responses', (_e, on) => {
+    enabled = Boolean(on);
+    if (enabled) start();
+    else stop();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      if (enabled) start();
+    } else {
+      stop();
+    }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+})();

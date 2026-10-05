@@ -45,6 +45,7 @@ class SemanticIndexer extends EventEmitter {
 
     this._worker = null;
     this._ready = false;
+    this._storeLoaded = false;
     this._seq = 0;
     this._pending = new Map();
     this._cancelled = false;
@@ -63,6 +64,7 @@ class SemanticIndexer extends EventEmitter {
     return {
       available: Boolean(this._worker),
       ready: this._ready,
+      loaded: this._storeLoaded,
       indexing: this._indexing,
       modelId: this._resolvedModelId,
       dim: this._resolvedDim,
@@ -92,6 +94,7 @@ class SemanticIndexer extends EventEmitter {
     });
 
     this._ready = true;
+    this._storeLoaded = Boolean(res.loaded);
     this._resolvedModelId = res.modelId || null;
     this._resolvedDim = res.dim || this.dim;
     this._emitStatus();
@@ -183,7 +186,9 @@ class SemanticIndexer extends EventEmitter {
 
   async save() {
     if (!this._ready) return { ok: false };
-    return this._request('save', { storePath: this.storePath });
+    const res = await this._request('save', { storePath: this.storePath });
+    if (res && res.ok !== false) this._storeLoaded = true;
+    return res;
   }
 
   async dispose() {

@@ -30,7 +30,8 @@ QUERY (per search, only when enabled)
 
 | File | Responsibility |
 |---|---|
-| `main/embed/chunker.js` | Symbol-aware chunking. ctags boundaries → column-0 heuristic → line/char budget splitting. Skips binary/empty. |
+| `main/embed/chunker.js` | Symbol-aware chunking. ctags/heuristic symbols → column-0 heuristic → line/char budget splitting. Skips binary/empty. |
+| `main/embed/heuristicSymbols.js` | Built-in fallback symbol extractor (no ctags needed): brace/indent languages, CSS, HTML, Markdown. |
 | `main/embed/stubEmbedder.js` | Deterministic FNV-1a hashing embedder. Test/fallback stand-in; no deps. |
 | `main/embed/vectorStore.js` | Flat in-memory store, similarity search, mtime-keyed files, versioned disk persistence. |
 | `main/embed/rrf.js` | Reciprocal Rank Fusion: `1/(k+rank)`, best-rank dedup per list. |
@@ -64,32 +65,39 @@ Integration points: `main.js` (orchestration + IPC), `main/contextPack.js`
   `main/embed/tuning.json`; `1` disables it).
 - **Tuning:** `main/embed/tuning.json` holds the measured defaults
   (`minSemanticScore` 0.35, `semanticRelMargin` 0.90, `lexicalWeight` 0.7,
-  `semanticWeight` 0.3, …). Env vars (`AIDE_SEMANTIC_MIN`, …) override it; the
+  `semanticWeight` 0.3, …). Env vars (`LIBREIDE_SEMANTIC_MIN`, …) override it; the
   file is written by `bench:tune --write`.
-- **Transport:** `AIDE_WORKER=thread|auto`. Tests force `thread`.
-- **Embedder:** `AIDE_EMBEDDER=stub|real`. Tests force `stub`; `AIDE_TEST=1`
+- **Transport:** `LIBREIDE_WORKER=thread|auto`. Tests force `thread`.
+- **Embedder:** `LIBREIDE_EMBEDDER=stub|real`. Tests force `stub`; `LIBREIDE_TEST=1`
   always implies `stub`.
 - **Tokenizer:** real tokenization uses the `tokenizers` package (optional dep),
-  reading the model's `tokenizer.json`. When absent it falls back to a crude
-  hashing tokenizer that measurably degrades quality — install `tokenizers` for
-  real runs. Sequence length is truncated to 512 tokens.
+  reading the model's `tokenizer.json`. The tokenizer is provisioned alongside
+  the model (bundled via `npm run fetch:model`, or downloaded on first enable);
+  when the package or file is absent it falls back to a crude hashing tokenizer
+  that measurably degrades quality — install `tokenizers` for real runs.
+  Sequence length is truncated to 512 tokens.
 - **Store:** `userData/vector-index.bin`, versioned by `{ modelId, dim }`.
 
 ## Model provisioning
 
 The default is the **INT8-quantized** `bge-small-en-v1.5` export
-(`onnx/model_quantized.onnx`, ~34 MB vs ~133 MB FP32). The pinned commit URL and
-SHA-256 live in `resources/models/manifest.json`; bumping `DEFAULT_MODEL.id`
+(`onnx/model_quantized.onnx`, ~34 MB vs ~133 MB FP32), shipped together with its
+`tokenizer.json` (~695 KB) for real tokenization. The pinned commit URLs and
+SHA-256s live in `resources/models/manifest.json`; bumping `DEFAULT_MODEL.id`
 (kept in sync with the manifest) forces a rebuild of stale indexes.
 
 Two supported paths (see `resources/models/README.md`):
 
-1. **Bundled:** `npm run fetch:model` caches the model in `resources/models/<id>/`
-   (using the pinned manifest URL, or `MODEL_URL`/`MODEL_SHA256` overrides);
+1. **Bundled:** `npm run fetch:model` caches the model + tokenizer in
+   `resources/models/<id>/` (using the pinned manifest URLs, or `MODEL_URL` /
+   `MODEL_SHA256` / `TOKENIZER_URL` / `TOKENIZER_SHA256` overrides);
    electron-builder ships it via `extraResources`.
 2. **First-run download:** the app auto-downloads on first enable, verifying
-   SHA-256, into `userData/models/<id>/`. URL/checksum resolve from
-   `resolveModelDownload`: args → env (`AIDE_MODEL_URL`/`AIDE_MODEL_SHA256`) →
+   SHA-256, into `userData/models/<id>/`. The tokenizer is downloaded too, but is
+   best-effort (a failure leaves the model usable with the fallback tokenizer).
+   URL/checksums resolve from `resolveModelDownload`: args → env
+   (`LIBREIDE_MODEL_URL`/`LIBREIDE_MODEL_SHA256`,
+   `LIBREIDE_TOKENIZER_URL`/`LIBREIDE_TOKENIZER_SHA256`) →
    `resources/models/manifest.json`.
 
 The model is **never committed to git**. Native `.node` binaries are unpacked
@@ -108,7 +116,7 @@ The pack is always produced; semantic search only ever adds candidates.
 
 ## Testing
 
-All tests are hermetic: `AIDE_EMBEDDER=stub`, `AIDE_WORKER=thread`, and e2e runs
+All tests are hermetic: `LIBREIDE_EMBEDDER=stub`, `LIBREIDE_WORKER=thread`, and e2e runs
 against `tests/e2e/fixtures/chat/*.html` via `launchApp`. **No test downloads a
 model or touches a live site.**
 
@@ -118,6 +126,21 @@ model or touches a live site.**
   model management).
 - E2E: `tests/e2e/semantic.spec.js` (onboarding, enable→index→ready, fallback,
   relaunch persistence).
+
+## Roadmap / follow-ups
+
+- **Tree-sitter symbol extraction.** Replace the built-in heuristic symbol
+  parser (`main/embed/heuristicSymbols.js`) and the optional ctags tier with
+  `web-tree-sitter` (MIT): ship the runtime wasm (~0.3 MB) plus a curated set of
+  language grammars (~12 MB; do **not** ship the ~49 MB all-languages bundle),
+  lazy-load one grammar per extension in the worker, and derive symbols from each
+  grammar's `tags.scm` (`@definition.*` / `@name`) instead of hand-written
+  node-type maps. It slots into the same `[{name,line,kind}]` seam
+  (`resolveSymbols` in `main/embed/worker.js`), so the chunker/indexer need no
+  changes; fall back to the heuristic extractor when a grammar is missing.
+  Note: **`rg` and Tree-sitter are orthogonal** — `rg` is corpus-wide text
+  search (search panel, reference expansion, the lexical half of the pack);
+  Tree-sitter is single-file parsing. Tree-sitter does not replace `rg`.
 
 ## Non-goals (deferred)
 

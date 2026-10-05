@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
 const { launchApp } = require('./helpers/app.cjs');
 
-// Hermetic: AIDE_TEST=1 loads local fixture chat pages; AIDE_EMBEDDER=stub keeps
+// Hermetic: LIBREIDE_TEST=1 loads local fixture chat pages; LIBREIDE_EMBEDDER=stub keeps
 // the semantic index deterministic with no model download or network access.
 test.describe('semantic onboarding', () => {
   let ctx = null;
@@ -90,7 +90,7 @@ test.describe('semantic onboarding', () => {
   test('persists the enabled state across relaunch and skips the intro', async () => {
     const os = require('node:os');
     const path = require('node:path');
-    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'aide-e2e-persist-'));
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-e2e-persist-'));
 
     await seedWithUserData(userData);
     await ctx.window.click('#packBtn');

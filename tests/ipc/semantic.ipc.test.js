@@ -14,7 +14,7 @@ async function boot(overrides = {}) {
   write(ws, 'theme.js', 'export function paintCanvas() {\n  // draw the colors\n}\n');
   app = await launchMain({
     settings: { workspaces: [ws], activeService: 'deepseek', sidePanelWidth: null },
-    env: { AIDE_EMBEDDER: 'stub', AIDE_WORKER: 'thread' },
+    env: { LIBREIDE_EMBEDDER: 'stub', LIBREIDE_WORKER: 'thread' },
     ...overrides,
   });
   return app;
@@ -104,6 +104,34 @@ describe('IPC: semantic index build + hybrid retrieval', () => {
     expect(pack.items.some((i) => i.relPath === 'auth.js')).toBe(true);
   });
 
+  it('honours an explicit per-request opt-in while the toggle is off', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+    expect(await app.invoke('get-semantic-enabled')).toBe(false);
+
+    const pack = await app.invoke('build-context-pack', {
+      query: 'refresh auth token',
+      expand: { semantic: true },
+    });
+    expect(pack.ok).toBe(true);
+    expect(pack.semantic).toMatchObject({ used: true });
+  });
+
+  it('suppresses semantic when the request explicitly opts out', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+    await app.invoke('set-semantic-enabled', true);
+
+    const pack = await app.invoke('build-context-pack', {
+      query: 'refresh auth token',
+      expand: { semantic: false },
+    });
+    expect(pack.ok).toBe(true);
+    expect(pack.semantic).toBeUndefined();
+  });
+
   it('cancels a running build without throwing', async () => {
     await boot();
     await waitForIndex(app);
@@ -126,21 +154,21 @@ describe('IPC: semantic model management', () => {
     await boot();
     // Model downloads are auto-triggered, but with no manifest URL and no env
     // override the handler must decline rather than hit the network.
-    const prev = process.env.AIDE_MODEL_URL;
-    delete process.env.AIDE_MODEL_URL;
+    const prev = process.env.LIBREIDE_MODEL_URL;
+    delete process.env.LIBREIDE_MODEL_URL;
     try {
       const res = await app.invoke('download-semantic-model', {});
       expect(res.ok).toBe(false);
       expect(res.error).toMatch(/No model URL/);
     } finally {
-      if (prev !== undefined) process.env.AIDE_MODEL_URL = prev;
+      if (prev !== undefined) process.env.LIBREIDE_MODEL_URL = prev;
     }
   });
 
   it('degrades to lexical-only when real embeddings are requested but unavailable', async () => {
     // Force the real (ONNX) path; without the native module/model the worker
     // must fall back to the stub and still answer queries.
-    await boot({ env: { AIDE_EMBEDDER: 'real', AIDE_WORKER: 'thread' } });
+    await boot({ env: { LIBREIDE_EMBEDDER: 'real', LIBREIDE_WORKER: 'thread' } });
     await waitForIndex(app);
 
     const built = await app.invoke('rebuild-semantic-index', {});

@@ -39,10 +39,9 @@ import {
   searchPanelOpen,
 } from "@codemirror/search";
 import { indentationMarkers } from "@replit/codemirror-indentation-markers";
+import { MergeView } from "@codemirror/merge";
 import { tags as t, tagHighlighter, highlightTree } from "@lezer/highlight";
-import prettier from "prettier/standalone";
-import parserBabel from "prettier/plugins/babel";
-import parserEstree from "prettier/plugins/estree";
+import { formatSource, detectIndent, isFormatSupported } from "./format.js";
 
 // Official language support
 import { javascript } from "@codemirror/lang-javascript";
@@ -306,22 +305,42 @@ export function highlightLines(code, input) {
 
 // ---------- Formatting (Prettier) ----------
 
-const formatCode = async (view) => {
-  const currentCode = view.state.doc.toString();
+// Format the whole document in place. Preserves the file's indentation style and
+// the cursor/scroll. Returns:
+//   { ok: true, formatted }        formatting applied (or already clean)
+//   { ok: false, skipped: true }   unsupported file type
+//   { ok: false, error }           Prettier could not parse the document
+export async function formatEditor(view, fileName) {
+  if (!view) return { ok: false, skipped: true };
+  if (!isFormatSupported(fileName)) return { ok: false, skipped: true };
+
+  const code = view.state.doc.toString();
+  const { useTabs, tabWidth } = detectIndent(code);
+  let formatted;
   try {
-    const formatted = await prettier.format(currentCode, {
-      parser: "babel",
-      plugins: [parserBabel, parserEstree],
-      semi: true,
-      singleQuote: true,
-    });
+    formatted = await formatSource(code, fileName, { useTabs, tabWidth });
+  } catch (err) {
+    console.error("Formatting error:", err);
+    return { ok: false, error: err };
+  }
+  if (formatted == null) return { ok: false, skipped: true };
+
+  if (formatted !== code) {
+    const head = view.state.selection.main.head;
+    const scrollTop = view.scrollDOM ? view.scrollDOM.scrollTop : 0;
+    const scrollLeft = view.scrollDOM ? view.scrollDOM.scrollLeft : 0;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: formatted },
     });
-  } catch (err) {
-    console.error("Formatting error:", err);
+    const pos = Math.min(head, view.state.doc.length);
+    view.dispatch({ selection: { anchor: pos } });
+    if (view.scrollDOM) {
+      view.scrollDOM.scrollTop = scrollTop;
+      view.scrollDOM.scrollLeft = scrollLeft;
+    }
   }
-};
+  return { ok: true, formatted };
+}
 
 // ---------- Editor ----------
 
@@ -375,7 +394,7 @@ export function createEditor(parentEl, initialCode = "", opts = {}) {
         {
           key: "Mod-Alt-l",
           run: (view) => {
-            formatCode(view);
+            formatEditor(view, opts.fileName);
             return true;
           },
         },
@@ -413,4 +432,90 @@ export function toggleEditorSearch(view) {
   const input = view.dom.querySelector(".cm-panels .cm-textfield");
   if (input) input.focus();
   return true;
+}
+
+// Move the cursor to a 1-based line/column and center it in the viewport.
+// Every "open in code editor" entry point uses this so the relevant part of the
+// file is actually visible, not just selected off-screen.
+export function scrollEditorToLine(view, line, col = 1) {
+  if (!view) return;
+  try {
+    const doc = view.state.doc;
+    const lineNo = Math.min(Math.max(1, Number(line) || 1), doc.lines);
+    const info = doc.line(lineNo);
+    const column = Math.max(1, Number(col) || 1);
+    const anchor = Math.min(info.from + (column - 1), info.to);
+    view.dispatch({
+      selection: { anchor },
+      effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+    });
+  } catch {}
+}
+
+// ---------- Merge / diff review ----------
+
+// Read-only extensions for the "before" side of the merge. The "after" side
+// stays a normal editable editor so the reviewer can fix the proposal inline.
+function mergeBaseExtensions(language) {
+  return [
+    syntaxHighlighting(EDITOR_HIGHLIGHT),
+    EDITOR_THEME,
+    ...(language ? [language] : []),
+  ];
+}
+
+/**
+ * Mount a side-by-side diff (`original` on the left, `proposed` on the right).
+ * The proposed document is editable; `getMergeDoc` reads it back for apply.
+ * Returns the `MergeView` (call `destroyMergeView` when unmounting).
+ */
+export function createMergeView(parentEl, original, proposed, opts = {}) {
+  const language = opts.fileName ? languageSupportFor(opts.fileName) : null;
+  const collapse = opts.collapseUnchanged === false
+    ? undefined
+    : { margin: opts.collapseMargin ?? 3, minSize: opts.collapseMinSize ?? 4 };
+
+  return new MergeView({
+    parent: parentEl,
+    a: {
+      doc: String(original == null ? "" : original),
+      extensions: [
+        EditorView.editable.of(false),
+        EditorState.readOnly.of(true),
+        lineNumbers(),
+        ...mergeBaseExtensions(language),
+      ],
+    },
+    b: {
+      doc: String(proposed == null ? "" : proposed),
+      extensions: [
+        lineNumbers(),
+        highlightActiveLine(),
+        drawSelection(),
+        history(),
+        EditorState.allowMultipleSelections.of(true),
+        indentOnInput(),
+        indentUnit.of("  "),
+        EditorState.tabSize.of(2),
+        ...mergeBaseExtensions(language),
+      ],
+    },
+    highlightChanges: true,
+    gutter: true,
+    ...(collapse ? { collapseUnchanged: collapse } : {}),
+  });
+}
+
+// The current (possibly hand-edited) proposed document.
+export function getMergeDoc(mergeView) {
+  if (!mergeView || !mergeView.b) return null;
+  return mergeView.b.state.doc.toString();
+}
+
+export function destroyMergeView(mergeView) {
+  try {
+    if (mergeView) mergeView.destroy();
+  } catch {
+    // Detach failures are harmless.
+  }
 }

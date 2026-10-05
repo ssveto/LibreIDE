@@ -20,7 +20,7 @@ test.describe('browser identity parity', () => {
     const ua = await ctx.evalChat('deepseek', 'navigator.userAgent');
     expect(ua).toContain('Chrome/');
     expect(ua).not.toContain('Electron');
-    expect(ua).not.toContain('Aide');
+    expect(ua).not.toContain('LibreIDE');
   });
 
   test('navigator.userAgentData matches the UA identity', async () => {

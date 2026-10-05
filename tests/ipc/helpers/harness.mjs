@@ -33,7 +33,7 @@ function clearMain() {
  * surface for its IPC handlers/listeners.
  */
 export async function launchMain(opts = {}) {
-  const userData = opts.userData || fs.mkdtempSync(path.join(os.tmpdir(), 'aide-ipc-'));
+  const userData = opts.userData || fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-ipc-'));
   fs.mkdirSync(userData, { recursive: true });
 
   const settings = opts.settings
@@ -52,11 +52,11 @@ export async function launchMain(opts = {}) {
   else if (opts.messageBox === 'never') state.messageBoxResponse = 1;
   else if (opts.messageBox === 'notnow') state.messageBoxResponse = 2;
 
-  process.env.AIDE_TEST = '1';
-  process.env.AIDE_USER_DATA_DIR = userData;
+  process.env.LIBREIDE_TEST = '1';
+  process.env.LIBREIDE_USER_DATA_DIR = userData;
   // Semantic tests force the deterministic stub + thread transport.
-  process.env.AIDE_EMBEDDER = (opts.env && opts.env.AIDE_EMBEDDER) || 'stub';
-  process.env.AIDE_WORKER = (opts.env && opts.env.AIDE_WORKER) || 'thread';
+  process.env.LIBREIDE_EMBEDDER = (opts.env && opts.env.LIBREIDE_EMBEDDER) || 'stub';
+  process.env.LIBREIDE_WORKER = (opts.env && opts.env.LIBREIDE_WORKER) || 'thread';
 
   clearMain();
   require(MAIN_PATH);
@@ -105,10 +105,10 @@ function makeApi(userData) {
     cleanup() {
       try { if (state.app) state.app.emit('before-quit'); } catch {}
       try { fs.rmSync(userData, { recursive: true, force: true }); } catch {}
-      delete process.env.AIDE_TEST;
-      delete process.env.AIDE_USER_DATA_DIR;
-      delete process.env.AIDE_EMBEDDER;
-      delete process.env.AIDE_WORKER;
+      delete process.env.LIBREIDE_TEST;
+      delete process.env.LIBREIDE_USER_DATA_DIR;
+      delete process.env.LIBREIDE_EMBEDDER;
+      delete process.env.LIBREIDE_WORKER;
       clearMain();
     },
   };
