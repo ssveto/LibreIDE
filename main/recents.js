@@ -63,7 +63,15 @@ function matchConversation(service, url) {
   const hit = matcher.path.exec(parsed.pathname);
   if (!hit) return null;
 
-  return { id: decodeURIComponent(hit[1]), url };
+  // Conversation ids are arbitrary site strings and may contain malformed
+  // percent-escapes; decoding must never throw into the navigation listener.
+  let id = hit[1];
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    id = hit[1];
+  }
+  return { id, url };
 }
 
 // Prepend `entry` (newest first), de-duplicated by URL, capped at `cap`.

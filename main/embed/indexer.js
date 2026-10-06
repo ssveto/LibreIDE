@@ -17,6 +17,17 @@ const { createTaskWorker } = require('./taskWorker');
 const DEFAULT_BATCH_SIZE = 16;
 const DEFAULT_DEBOUNCE_MS = 300;
 const DEFAULT_SAVE_DEBOUNCE_MS = 500;
+// A request must cap the wait: a wedged worker (deadlocked session.run, hung
+// fs on a stale mount) otherwise leaves pending calls and "Indexing…" hanging
+// forever with no way to recover. Values are generous ceilings, not busy SLAs.
+const DEFAULT_REQUEST_TIMEOUT_MS = 120000;
+const REQUEST_TIMEOUT_MS = {
+  init: 180000,
+  embedFiles: 600000,
+  save: 180000,
+  removeFile: 30000,
+  query: 30000,
+};
 
 function toWorkerFile(f) {
   return {
@@ -37,11 +48,15 @@ class SemanticIndexer extends EventEmitter {
     this.modelId = opts.modelId || null;
     this.modelPath = opts.modelPath || null;
     this.tokenizerPath = opts.tokenizerPath || null;
+    // Optional { grammarDir, queryDir, runtimeWasmPath } for the Tree-sitter
+    // symbol tier; null falls back to ctags/heuristics in the worker.
+    this.treeSitter = opts.treeSitter || null;
     this.dim = opts.dim || 256;
     this.embedderKind = opts.embedderKind || 'stub';
     this.batchSize = Number(opts.batchSize) > 0 ? Math.floor(opts.batchSize) : DEFAULT_BATCH_SIZE;
     this.debounceMs = opts.debounceMs != null ? opts.debounceMs : DEFAULT_DEBOUNCE_MS;
     this.saveDebounceMs = opts.saveDebounceMs != null ? opts.saveDebounceMs : DEFAULT_SAVE_DEBOUNCE_MS;
+    this.requestTimeoutMs = opts.requestTimeoutMs != null ? Number(opts.requestTimeoutMs) : null;
 
     this._worker = null;
     this._ready = false;
@@ -79,26 +94,40 @@ class SemanticIndexer extends EventEmitter {
   async init() {
     if (this._worker) return this.status();
 
-    this._worker = createTaskWorker(this.workerKind, { modulePath: this.workerModule });
-    this._worker.on('message', (m) => this._onMessage(m));
-    this._worker.on('error', (e) => this._onWorkerError(e));
-    this._worker.on('exit', (c) => this._onWorkerExit(c));
+    const worker = createTaskWorker(this.workerKind, { modulePath: this.workerModule });
+    this._worker = worker;
+    worker.on('message', (m) => this._onMessage(m));
+    worker.on('error', (e) => this._onWorkerError(e));
+    worker.on('exit', (c) => this._onWorkerExit(c));
 
-    const res = await this._request('init', {
-      storePath: this.storePath,
-      embedderKind: this.embedderKind,
-      dim: this.dim,
-      modelId: this.modelId,
-      modelPath: this.modelPath,
-      tokenizerPath: this.tokenizerPath,
-    });
+    try {
+      const res = await this._request('init', {
+        storePath: this.storePath,
+        embedderKind: this.embedderKind,
+        dim: this.dim,
+        modelId: this.modelId,
+        modelPath: this.modelPath,
+        tokenizerPath: this.tokenizerPath,
+        treeSitter: this.treeSitter,
+      });
 
-    this._ready = true;
-    this._storeLoaded = Boolean(res.loaded);
-    this._resolvedModelId = res.modelId || null;
-    this._resolvedDim = res.dim || this.dim;
-    this._emitStatus();
-    return this.status();
+      this._ready = true;
+      this._storeLoaded = Boolean(res.loaded);
+      this._resolvedModelId = res.modelId || null;
+      this._resolvedDim = res.dim || this.dim;
+      this._emitStatus();
+      return this.status();
+    } catch (err) {
+      // A failed handshake must not leave a half-initialized worker that
+      // claims availability and blocks re-init (which short-circuits on
+      // `this._worker`). Tear it down so a later init() starts fresh.
+      this._worker = null;
+      this._ready = false;
+      this._rejectPending(err);
+      try { await worker.terminate(); } catch { /* already gone */ }
+      this._emitStatus();
+      throw err;
+    }
   }
 
   /**
@@ -200,8 +229,7 @@ class SemanticIndexer extends EventEmitter {
     const worker = this._worker;
     this._worker = null;
     this._ready = false;
-    for (const p of this._pending.values()) p.reject(new Error('indexer disposed'));
-    this._pending.clear();
+    this._rejectPending(new Error('indexer disposed'));
     if (worker) {
       try { await worker.terminate(); } catch { /* already gone */ }
     }
@@ -213,11 +241,31 @@ class SemanticIndexer extends EventEmitter {
   _request(type, payload = {}) {
     if (!this._worker) return Promise.reject(new Error('worker not started'));
     const id = ++this._seq;
+    const timeoutMs = Number(
+      this.requestTimeoutMs != null ? this.requestTimeoutMs : REQUEST_TIMEOUT_MS[type]
+    );
+    const effectiveTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_REQUEST_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
-      this._pending.set(id, { resolve, reject });
+      const entry = { resolve, reject, timer: null };
+      if (Number.isFinite(effectiveTimeout) && effectiveTimeout > 0) {
+        entry.timer = setTimeout(() => {
+          if (!this._pending.has(id)) return;
+          this._pending.delete(id);
+          const err = new Error(`worker request timed out: ${type}`);
+          // Treat the worker as wedged: reject every other pending call and
+          // mark the indexer not ready so ensureSemanticIndexer recreates it.
+          this._onWorkerError(err);
+          reject(err);
+        }, timeoutMs);
+        if (entry.timer.unref) entry.timer.unref();
+      }
+      this._pending.set(id, entry);
       try {
         this._worker.postMessage({ id, type, ...payload });
       } catch (err) {
+        if (entry.timer) clearTimeout(entry.timer);
         this._pending.delete(id);
         reject(err);
       }
@@ -229,13 +277,23 @@ class SemanticIndexer extends EventEmitter {
     const entry = this._pending.get(msg.id);
     if (!entry) return;
     this._pending.delete(msg.id);
+    if (entry.timer) clearTimeout(entry.timer);
     if (msg.ok === false) entry.reject(new Error(msg.error || 'worker error'));
     else entry.resolve(msg);
   }
 
+  // Reject every pending request at once (worker crash / exit / wedged).
+  _rejectPending(err) {
+    const pending = this._pending;
+    this._pending = new Map();
+    for (const entry of pending.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+      try { entry.reject(err); } catch { /* rejecting is infallible */ }
+    }
+  }
+
   _onWorkerError(err) {
-    for (const p of this._pending.values()) p.reject(err);
-    this._pending.clear();
+    this._rejectPending(err);
     this._ready = false;
     if (this.listenerCount('error') > 0) this.emit('error', err);
     this._emitStatus();
@@ -243,8 +301,7 @@ class SemanticIndexer extends EventEmitter {
 
   _onWorkerExit(code) {
     if (!this._worker) return; // expected teardown
-    for (const p of this._pending.values()) p.reject(new Error(`worker exited (${code})`));
-    this._pending.clear();
+    this._rejectPending(new Error(`worker exited (${code})`));
     this._ready = false;
     this._worker = null;
     this._emitStatus();

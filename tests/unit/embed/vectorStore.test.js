@@ -90,6 +90,8 @@ describe('VectorStore', () => {
     try {
       expect(store.save(file)).toBe(3);
       expect(fs.readFileSync(file).toString('ascii', 0, 4)).toBe(MAGIC);
+      // Atomic save: no staging file left behind after the rename.
+      expect(fs.readdirSync(dir).filter((f) => f.startsWith('index.bin.tmp-'))).toEqual([]);
 
       const loaded = VectorStore.load(file, { expectedModelId: embedder.id });
       expect(loaded).not.toBeNull();

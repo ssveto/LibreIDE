@@ -245,4 +245,22 @@ describe('packaging: resolveModelDownload', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('rejects model ids that carry path material', () => {
+    for (const bad of ['../escape', 'a/b', 'a\\b', '.', '..', 'x/model.onnx', '/abs']) {
+      expect(() => resolveModelDownload({ url: 'https://cdn/m.onnx', modelId: bad, env: {} }))
+        .toThrow(/invalid model id/);
+    }
+    const r = resolveModelDownload({ url: 'https://cdn/m.onnx', modelId: 'my.model_v2-x', env: {} });
+    expect(r.modelId).toBe('my.model_v2-x');
+    // An omitted/empty id falls back to bundled defaults, not to junk.
+    expect(resolveModelDownload({ url: 'https://cdn/m.onnx', env: {} }).modelId).toBe(DEFAULT_MODEL.id);
+  });
+
+  it('rejects non-https download sources unless explicitly allowed', () => {
+    expect(() => resolveModelDownload({ url: 'http://cdn/model.onnx', env: {} }))
+      .toThrow(/https/);
+    const r = resolveModelDownload({ url: 'http://127.0.0.1:8080/model.onnx', env: {}, allowHttp: true });
+    expect(r.url).toBe('http://127.0.0.1:8080/model.onnx');
+  });
 });

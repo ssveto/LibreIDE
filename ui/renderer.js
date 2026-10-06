@@ -51,6 +51,10 @@
   let homePackIncluded = new Set();
   let homePackText = '';
   let homePackViewMode = 'rendered';   // 'rendered' | 'raw'
+  // Staleness tokens: pack builds and preview formats are async; the latest
+  // invocation wins, and earlier in-flight results must not clobber new state.
+  let homePackSeq = 0;       // runHomePack (buildContextPack)
+  let homePackPreviewSeq = 0; // refreshHomePackText (formatContextPack)
 
   // ---------- Sources tree / indexed files state ----------
   const indexFileList = document.getElementById('indexFileList');
@@ -115,6 +119,9 @@
   let editorPath = null;
   let editorDirtyFlag = false;
   let editorDetached = false;
+  // Buffer pushed to the popout at capture time; lets the ack handler detect
+  // (and reconcile) edits typed while the popout window was mounting.
+  let popoutSentState = null;
 
   // ---------- Side panel (Search / Editor) ----------
   const SIDE_PANEL_MIN = 280;
@@ -491,15 +498,20 @@
 
   async function refreshHomePackText() {
     const items = Array.from(homePackItemsById.values()).filter((it) => homePackIncluded.has(it.id));
+    const token = ++homePackPreviewSeq;
     let bytes = 0;
     try {
       const res = await api.formatContextPack({
         query: homePackQuery ? homePackQuery.value.trim() : '',
         items,
       });
+      // A newer run/toggle has happened while formatting was in flight; drop
+      // this response so `homePackText` (Copy / Insert payloads) stays current.
+      if (token !== homePackPreviewSeq) return;
       homePackText = (res && res.text) || '';
       bytes = (res && res.bytes) || 0;
     } catch {
+      if (token !== homePackPreviewSeq) return;
       homePackText = '';
     }
     paintHomePackMode();
@@ -519,6 +531,7 @@
       return;
     }
     setHomeStatus('Searching…');
+    const token = ++homePackSeq;
     let res = null;
     try {
       res = await api.buildContextPack({
@@ -532,9 +545,13 @@
         },
       });
     } catch (err) {
-      setHomeStatus('Pack build failed: ' + (err.message || 'unknown'), 'error');
+      if (token === homePackSeq) {
+        setHomeStatus('Pack build failed: ' + (err.message || 'unknown'), 'error');
+      }
       return;
     }
+    // A newer run has superseded this one; do not repaint stale candidates.
+    if (token !== homePackSeq) return;
     if (!res || !res.ok) {
       setHomeStatus((res && res.error) || 'Pack build failed', 'error');
       return;
@@ -547,6 +564,7 @@
     }
     renderHomePackCandidates();
     await refreshHomePackText();
+    if (token !== homePackSeq) return; // superseded while the preview formatted
     const added = (res.items || []).filter((it) => homePackIncluded.has(it.id)).length;
     setHomeStatus(`${(res.items || []).length} candidate(s) · ${added} included`);
   }
@@ -2221,6 +2239,7 @@
   let packIncluded = new Set();
   let packBudget = 32 * 1024;
   let packSeq = 0;
+  let packPreviewSeq = 0;  // refreshPackPreview (formatContextPack) staleness
   const packExpand = { references: true, imports: true };
 
   const packExpandRefs = document.getElementById('packExpandRefs');
@@ -2949,14 +2968,20 @@
     updatePackMeter();
     const items = includedPackItems();
     const q = packQuery ? packQuery.value.trim() : '';
+    const token = ++packPreviewSeq;
 
     let res = null;
     try {
       res = await api.formatContextPack({ query: q, items });
     } catch (err) {
-      setPackStatus('Preview failed: ' + (err.message || 'unknown'), 'error');
+      if (token === packPreviewSeq) {
+        setPackStatus('Preview failed: ' + (err.message || 'unknown'), 'error');
+      }
       return;
     }
+    // Out-of-order format responses must not leave a superseded pack in
+    // `packRawText` (Copy / Insert into chat would send stale contents).
+    if (token !== packPreviewSeq) return;
 
     const bytes = (res && res.bytes) || 0;
     const tokens = (res && res.tokens) || 0;
@@ -3032,6 +3057,7 @@
 
     renderPackCandidates();
     await refreshPackPreview();
+    if (token !== packSeq) return; // superseded while the preview formatted
 
     const added = returned.filter((it) => it.included).length;
     setPackStatus(
@@ -3536,11 +3562,14 @@
       await api.focusEditorWindow();
       return;
     }
+    const sent = captureEditorState();
     try {
-      const res = await api.editorPopout(captureEditorState());
+      const res = await api.editorPopout(sent);
       if (!res || res.ok === false) {
         setEditorMessage((res && res.error) || 'Could not open editor window', true);
+        return;
       }
+      popoutSentState = sent;
     } catch (err) {
       setEditorMessage((err && err.message) || 'Could not open editor window', true);
     }
@@ -3624,6 +3653,17 @@
   if (api.onEditorPopoutAck) {
     api.onEditorPopoutAck(async () => {
       if (editorDetached) return;
+      // Keystrokes typed between the capture and this ack must not die with
+      // the inline view: push the live buffer to the popout first.
+      const live = captureEditorState();
+      if (
+        popoutSentState &&
+        live.path === popoutSentState.path &&
+        live.content !== popoutSentState.content
+      ) {
+        try { await api.editorPopoutSync(live); } catch { /* popout gone */ }
+      }
+      popoutSentState = null;
       if (editorView) { editorView.destroy(); editorView = null; }
       editorDetached = true;
       await deactivatePanel('editor');
@@ -3644,6 +3684,7 @@
   if (api.onEditorClosed) {
     api.onEditorClosed(() => {
       editorDetached = false;
+      popoutSentState = null;
       if (editorView) { editorView.destroy(); editorView = null; }
       editorPath = null;
       if (editorFileName) {

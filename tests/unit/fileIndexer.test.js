@@ -97,6 +97,44 @@ describe('FileIndexer: ignore patterns are path-segment bounded', () => {
     const rels = idx.index.map((f) => f.relPath).sort();
     expect(rels).toEqual(['nodemon_modules.js', 'src/distribution.js', 'src/outside.js']);
   });
+
+  it('indexes a root that itself lives under an ignored segment name', async () => {
+    // A workspace opened at ~/out/myproject must still index its contents:
+    // ignore rules only apply to segments beneath the root.
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'idx-root-'));
+    ws = path.join(parent, 'out', 'myproject');
+    fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+    try {
+      fs.writeFileSync(path.join(ws, 'src', 'app.js'), 'const a = 1;');
+      const idx = await build();
+      expect(idx.index.map((f) => f.relPath)).toEqual(['src/app.js']);
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+      ws = null;
+    }
+  });
+
+  it('still ignores real build dirs inside a root named like an ignored segment', async () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'idx-root-'));
+    ws = path.join(parent, 'out', 'myproject');
+    fs.mkdirSync(path.join(ws, 'node_modules', 'pkg'), { recursive: true });
+    try {
+      fs.writeFileSync(path.join(ws, 'app.js'), 'x');
+      fs.writeFileSync(path.join(ws, 'node_modules', 'pkg', 'i.js'), 'x');
+      const idx = await build();
+      expect(idx.index.map((f) => f.relPath)).toEqual(['app.js']);
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+      ws = null;
+    }
+  });
+
+  it('matches ignore patterns on Windows-style separator paths', () => {
+    const idx = new FileIndexer();
+    expect(idx.isIgnoredPathForTest('C:\\ws\\node_modules\\pkg\\i.js', 'C:\\ws')).toBe(true);
+    expect(idx.isIgnoredPathForTest('C:\\ws\\src\\app.js', 'C:\\ws')).toBe(false);
+    expect(idx.isIgnoredPathForTest('C:\\ws\\layout.js', 'C:\\ws')).toBe(false);
+  });
 });
 
 describe('FileIndexer: indexing and search', () => {

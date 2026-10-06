@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // Detached code editor window
   editorPopout: (state) => ipcRenderer.invoke('editor-popout', state),
+  editorPopoutSync: (state) => ipcRenderer.invoke('editor-popout-sync', state),
   editorOpenFile: (filePath, line) => ipcRenderer.invoke('editor-open-file', filePath, line),
   editorDockAck: () => ipcRenderer.invoke('editor-dock-ack'),
   focusEditorWindow: () => ipcRenderer.invoke('editor-focus'),

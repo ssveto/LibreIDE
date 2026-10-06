@@ -1,0 +1,63 @@
+{
+  "package": "@vscode/tree-sitter-wasm",
+  "version": "0.3.1",
+  "baseUrl": "https://unpkg.com/@vscode/tree-sitter-wasm@0.3.1/wasm/",
+  "notes": "Grammar wasms are bundled from the MIT-licensed @vscode/tree-sitter-wasm prebuilt set. Fetched via `npm run fetch:treesitter`; never committed. Query files live in ./queries and are committed.",
+  "grammars": {
+    "javascript": {
+      "file": "tree-sitter-javascript.wasm",
+      "bytes": 411770,
+      "sha256": "5fb488d0cabb4775a594bab85682de5ad6ce83c0d6ac997a9f82dd084d571240"
+    },
+    "typescript": {
+      "file": "tree-sitter-typescript.wasm",
+      "bytes": 1413849,
+      "sha256": "778025db5a8be0e70f8ccc3671e486dfeddd048c25d9e8a70c26de2e1bf6f97d"
+    },
+    "tsx": {
+      "file": "tree-sitter-tsx.wasm",
+      "bytes": 1445638,
+      "sha256": "79e5da75ea62855a0cd67177685f0164eac87d5f630b3cbe1e0a099751ad30f8"
+    },
+    "python": {
+      "file": "tree-sitter-python.wasm",
+      "bytes": 457883,
+      "sha256": "16108b50df4ee9a30168794252ab55e7c93bfc5765d7fa0aa3e335752c515f47"
+    },
+    "go": {
+      "file": "tree-sitter-go.wasm",
+      "bytes": 217182,
+      "sha256": "9504573f352b20be7f2f1911754d710622aedc15afff16d5ed8fb5645681aee7"
+    },
+    "rust": {
+      "file": "tree-sitter-rust.wasm",
+      "bytes": 1113644,
+      "sha256": "0dac14947cb04d94466e3df659f80a4e264c216a60b3eda175eae4cf12ed7a8d"
+    },
+    "java": {
+      "file": "tree-sitter-java.wasm",
+      "bytes": 414641,
+      "sha256": "4fdeac4ca6ca089f06c6f7e562abcac1733cd465728cc7031ebb73c2019122c4"
+    },
+    "php": {
+      "file": "tree-sitter-php.wasm",
+      "bytes": 1058041,
+      "sha256": "d4df6a6ff08c87c3ec4f9cbb785fe09998a0cb570e03f57d7b19b3acfb146aa7"
+    },
+    "ruby": {
+      "file": "tree-sitter-ruby.wasm",
+      "bytes": 2106352,
+      "sha256": "09a96427d7c72f0613ed470cd9812223fc4a91d6a9c025c0235cc6bd59ff96f4"
+    },
+    "css": {
+      "file": "tree-sitter-css.wasm",
+      "bytes": 128668,
+      "sha256": "8a23977fe271357cce6f254ef88c9bebf3854602d8046605aef6a45c02135c59"
+    },
+    "bash": {
+      "file": "tree-sitter-bash.wasm",
+      "bytes": 1380769,
+      "sha256": "a14e9ed880b2c3f16cd00c796c38d237a3e9b028bdec5b4315c76976e67b01ca"
+    }
+  }
+}

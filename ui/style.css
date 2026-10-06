@@ -1,3 +1,9 @@
+:root {
+  /* LibreIDE is dark-only; tell Chromium so native controls, scrollbars and
+     form fields render dark and the canvas never flashes white. */
+  color-scheme: dark;
+}
+
 * {
   box-sizing: border-box;
 }

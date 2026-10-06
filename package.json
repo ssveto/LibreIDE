@@ -34,7 +34,8 @@
     "bench:rerank": "node bench/rerank-ab.js",
     "bench:models": "node bench/models.js",
     "fetch:model": "node scripts/fetch-model.js",
-    "fetch:rg": "node scripts/fetch-rg.js"
+    "fetch:rg": "node scripts/fetch-rg.js",
+    "fetch:treesitter": "node scripts/fetch-treesitter.js"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -65,7 +66,9 @@
     "@lezer/highlight": "^1.2.4",
     "@replit/codemirror-indentation-markers": "^6.5.3",
     "chokidar": "^3.6.0",
-    "prettier": "^3.9.9"
+    "ignore": "^7.0.12",
+    "prettier": "^3.9.9",
+    "web-tree-sitter": "^0.27.0"
   },
   "optionalDependencies": {
     "onnxruntime-node": "^1.30.0",
@@ -74,6 +77,7 @@
   "devDependencies": {
     "@playwright/test": "^1.63.0",
     "@vitest/coverage-v8": "^3.2.7",
+    "@vscode/tree-sitter-wasm": "^0.3.1",
     "electron": "^44.4.5",
     "electron-builder": "^26.16.1",
     "electron-reloader": "^1.2.3",
@@ -113,6 +117,13 @@
       {
         "from": "resources/rg",
         "to": "rg",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/tree-sitter",
+        "to": "tree-sitter",
         "filter": [
           "**/*"
         ]

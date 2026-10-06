@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session, nativeTheme, Menu } = require('electron');
 //app.disableHardwareAcceleration();
 const path = require('path');
 const fs = require('fs');
@@ -121,6 +121,20 @@ if (
   }
 }
 
+// ---------- Dark theme ----------
+// LibreIDE ships a single dark theme. Forcing Chromium's theme source makes
+// `prefers-color-scheme: dark` match in every renderer — the app shell AND each
+// embedded chat WebContentsView — so services that honor the system preference
+// render their dark UI instead of clashing with the dark chrome. It also makes
+// Chromium-native UI (context menus, scrollbars, DevTools) dark.
+nativeTheme.themeSource = 'dark';
+
+// Some services hardcode a light UI and ignore prefers-color-scheme. Enable
+// Chromium's auto-dark so those pages are dark at render time without mutating
+// their DOM (images/colors are preserved). Must be set before app.whenReady()
+// so the feature flag registers.
+app.commandLine.appendSwitch('enable-features', 'WebContentsForceDark');
+
 const TOOLBAR_HEIGHT = 52;
 const MAX_RECENTS_PER_SERVICE = 10;
 const RECENTS_SHOWN = 3;
@@ -172,6 +186,10 @@ let editorWindow = null;
 let editorDetached = false;
 let editorWindowDirty = false;
 let pendingEditorHandoff = null;
+// True once the popout window has consumed `pendingEditorHandoff` (it mounted
+// from it); distinguishes "update the pending handoff" from "push to the live
+// window" when the inline buffer is synced during a popout.
+let pendingEditorHandoffRead = false;
 let editorWindowAllowClose = false;
 let editorWindowBoundsTimer = null;
 let mainClosePending = false;
@@ -819,24 +837,39 @@ function createChatViewForTab(tab) {
     },
   });
 
+  // Paint the view dark before the page's own CSS loads so a light-background
+  // chat service never flashes white against the dark app chrome.
+  if (typeof view.setBackgroundColor === 'function') {
+    view.setBackgroundColor('#1c1c1e');
+  }
+
   // Make the Client-Hint headers name the same Chrome build as the UA string.
   applyClientHintsToSession(session.fromPartition(`persist:${service}`));
 
-  // Keep popups (OAuth / SSO) inside the same partition and identity instead of
-  // letting Electron spawn a default-preferences window that shares no session.
-  view.webContents.setWindowOpenHandler(() => ({
-    action: 'allow',
-    overrideBrowserWindowOptions: {
-      autoHideMenuBar: true,
-      backgroundColor: '#1c1c1e',
-      webPreferences: {
-        partition: `persist:${service}`,
-        userAgent: buildUserAgent(),
-        contextIsolation: true,
-        nodeIntegration: false,
+  // Popups keep the service partition (OAuth / SSO needs the session), but
+  // only real web origins may pop in-app: arbitrary schemes (file:,
+  // javascript:, data:) open nothing.
+  view.webContents.setWindowOpenHandler(({ url } = {}) => {
+    let parsed;
+    try { parsed = new URL(url || ''); } catch { parsed = null; }
+    if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) {
+      return { action: 'deny' };
+    }
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        autoHideMenuBar: true,
+        backgroundColor: '#1c1c1e',
+        webPreferences: {
+          partition: `persist:${service}`,
+          userAgent: buildUserAgent(),
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
       },
-    },
-  }));
+    };
+  });
+  hardenSessionPermissions(view.webContents.session);
 
   if (TEST_MODE) {
     // Hermetic fixture page; never hits the network or requires a login.
@@ -1128,6 +1161,20 @@ function pushCredentials(service, wc) {
   if (!wc || wc.isDestroyed()) return;
   const c = loadCreds()[service];
   if (!c || !c.email) return;
+  // Origin gate: a chat view can be navigated off-site via links in untrusted
+  // model output, so the saved password is only pushed to pages that actually
+  // belong to the service's own hosts. Hermetic fixture pages are file:// and
+  // rely on autofill in TEST_MODE only.
+  try {
+    const url = wc.getURL();
+    if (url.startsWith('file://')) {
+      if (!TEST_MODE) return;
+    } else if (getActiveService(url) !== service) {
+      return;
+    }
+  } catch {
+    return;
+  }
   try {
     wc.send('libreide-autofill', { email: c.email, password: c.password });
   } catch {}
@@ -1142,6 +1189,7 @@ const fileIndexer = new FileIndexer();
 // Background semantic index (opt-in). Created lazily; it never starts a worker
 // until semantic search is enabled, so disabled installs pay nothing.
 let semanticIndexer = null;
+let semanticIndexerBoot = null;
 
 function semanticStorePath() {
   return path.join(app.getPath('userData'), 'vector-index.bin');
@@ -1154,27 +1202,54 @@ function semanticEmbedderKind() {
 }
 
 async function ensureSemanticIndexer() {
-  if (semanticIndexer) return semanticIndexer;
+  if (semanticIndexer) {
+    if (semanticIndexer.status().ready) return semanticIndexer;
+    // A crashed, wedged or failed-init worker never becomes ready again (its
+    // pending calls are rejected and `init()` short-circuits on the stale
+    // handle). Dispose and rebuild so the feature can recover without an
+    // app restart.
+    const stale = semanticIndexer;
+    semanticIndexer = null;
+    stale.dispose().catch(() => {});
+  }
+  if (semanticIndexerBoot) return semanticIndexerBoot;
   const kind = semanticEmbedderKind();
+  const userData = app.getPath('userData');
   let modelPath = null;
   let tokenizerPath = null;
   if (kind === 'real') {
     try {
       const { resolveEffectiveModelPath, resolveEffectiveTokenizerPath } = require('./main/embed/model');
-      const userData = app.getPath('userData');
       modelPath = resolveEffectiveModelPath(userData);
       tokenizerPath = resolveEffectiveTokenizerPath(userData);
     } catch { /* model module unavailable */ }
   }
+  // Optional Tree-sitter symbol tier. Resolves to null dirs when no grammar
+  // bundle is present, in which case the worker uses ctags/heuristics.
+  let treeSitter = null;
+  try {
+    const { resolveDefaultDirs } = require('./main/embed/treeSitter');
+    treeSitter = resolveDefaultDirs(userData);
+  } catch { /* tree-sitter tier unavailable */ }
   semanticIndexer = new SemanticIndexer({
     workerKind: process.env.LIBREIDE_WORKER === 'thread' ? 'thread' : 'auto',
     storePath: semanticStorePath(),
     embedderKind: kind,
     modelPath,
     tokenizerPath,
+    treeSitter,
   });
   semanticIndexer.on('error', (err) => console.error('[main] semantic worker error:', err));
-  await semanticIndexer.init();
+  // Guard concurrent callers: while one init is in flight, reuse it instead of
+  // creating (and possibly tearing down) a second worker.
+  semanticIndexerBoot = semanticIndexer.init().finally(() => {
+    semanticIndexerBoot = null;
+  });
+  try {
+    await semanticIndexerBoot;
+  } finally {
+    semanticIndexerBoot = null;
+  }
   return semanticIndexer;
 }
 
@@ -1388,6 +1463,21 @@ function installCredentialHandlers(service, wc) {
   pushCredentials(service, wc);
 }
 
+// Chat sites (and popup pages) must not be able to elicit powerful browser
+// permissions. Default-deny everything except clipboard read/write, which is
+// the only interactive feature the embedded chat services need locally.
+const ALLOWED_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write']);
+
+function hardenSessionPermissions(session) {
+  if (!session || typeof session.setPermissionRequestHandler !== 'function') return;
+  try {
+    session.setPermissionRequestHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
+    if (typeof session.setPermissionCheckHandler === 'function') {
+      session.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
+    }
+  } catch { /* sessions in stubbed test envs may not support this */ }
+}
+
 // ---------- File Indexer Initialization ----------
 
 function initIndexer() {
@@ -1406,6 +1496,15 @@ function initIndexer() {
       const rec = fileIndexer.index.find((f) => f.path === evt.path);
       if (rec) semanticIndexer.scheduleFileChange(rec);
     });
+  // Editing .gitignore/.ignore/.ideignore changes what is indexable; rebuild
+  // (debounced, since editors write these in bursts).
+  let ignoreRebuildTimer = null;
+  fileIndexer.on('ignore-rules-changed', () => {
+    clearTimeout(ignoreRebuildTimer);
+    ignoreRebuildTimer = setTimeout(() => {
+      rebuildAndBroadcast().catch(() => {});
+    }, 300);
+  });
   fileIndexer
     .buildIndex()
     .then(() => {
@@ -1754,7 +1853,18 @@ ipcMain.handle('download-semantic-model', async (_e, opts = {}) => {
         ? path.join(app.getAppPath(), 'resources', 'models', 'manifest.json')
         : null,
     ].filter(Boolean);
-    const resolved = resolveModelDownload({ ...opts, manifestPaths });
+    const resolved = resolveModelDownload({
+      ...opts,
+      // The renderer may start a download but never choose the artifact: URL
+      // and checksum always come from the bundled manifest or a shell-level
+      // env override, never from an untrusted renderer payload (which could
+      // otherwise pair an arbitrary URL with its own checksum).
+      url: undefined,
+      sha256: undefined,
+      tokenizerUrl: undefined,
+      tokenizerSha256: undefined,
+      manifestPaths,
+    });
     if (!resolved) return { ok: false, error: 'No model URL configured' };
 
     const paths = modelPaths(app.getPath('userData'), resolved.modelId);
@@ -2569,6 +2679,14 @@ ipcMain.handle('attach-file', async (_event, payload) => {
 
   if (!filePath) return { success: false, error: 'No file path supplied' };
 
+  // Attachment uploads leave the machine for the chat service, so they get the
+  // same workspace containment as every other file-path IPC (symlinks resolved
+  // via realpath inside isInsideWorkspace).
+  const absPath = path.resolve(filePath);
+  if (!isInsideWorkspace(absPath, allSourcePaths())) {
+    return { success: false, error: 'Path outside workspaces' };
+  }
+
   const tab = activeTab();
   const service = tab && tab.kind === 'chat' ? tab.service : settings.activeService;
   const wc = wcForService(service);
@@ -2941,6 +3059,7 @@ ipcMain.handle('get-side-panel-width', () => {
 ipcMain.handle('editor-popout', (_e, state = {}) => {
   try {
     pendingEditorHandoff = serializeEditorState(state);
+    pendingEditorHandoffRead = false;
     createEditorWindow();
     focusEditorWindow();
     return { ok: true };
@@ -2949,10 +3068,35 @@ ipcMain.handle('editor-popout', (_e, state = {}) => {
   }
 });
 
-ipcMain.handle('editor-window-initial-state', () => (
-  pendingEditorHandoff
-    || { path: null, content: '', dirty: false, cursor: { line: 1, col: 1 }, scroll: { top: 0, left: 0 } }
-));
+// The inline editor stays live until the popout acks. If the user typed there
+// in the meantime, this reconciles the newest buffer: before the window has
+// consumed the handoff, replace it; afterwards, load it into the mounted view.
+ipcMain.handle('editor-popout-sync', (_e, state = {}) => {
+  const hasWindow = editorWindow && !editorWindow.isDestroyed();
+  if (!pendingEditorHandoff && !hasWindow) return { ok: false, error: 'No editor window' };
+  const serialized = serializeEditorState(state);
+  if (!pendingEditorHandoffRead) {
+    pendingEditorHandoff = serialized;
+    return { ok: true };
+  }
+  if (editorWindow && !editorWindow.isDestroyed()) {
+    editorWindow.webContents.send('editor-window-load', {
+      path: serialized.path,
+      content: serialized.content,
+      dirty: serialized.dirty,
+      cursor: serialized.cursor || { line: 1, col: 1 },
+    });
+    editorWindowDirty = serialized.dirty === true;
+    return { ok: true };
+  }
+  return { ok: false, error: 'No editor window' };
+});
+
+ipcMain.handle('editor-window-initial-state', () => {
+  pendingEditorHandoffRead = true;
+  return pendingEditorHandoff
+    || { path: null, content: '', dirty: false, cursor: { line: 1, col: 1 }, scroll: { top: 0, left: 0 } };
+});
 
 ipcMain.handle('editor-window-ready', () => {
   editorDetached = true;
@@ -3260,6 +3404,58 @@ if (TEST_MODE) {
   };
 }
 
+// LibreIDE provides its own in-window controls, so the default
+// File/Edit/View/Window/Help menu bar is just clutter. Remove it. On macOS an
+// empty menu would also disable the standard editing/quit accelerators
+// (Cmd+C/V/X/A/Z/Q), so install a minimal role-only menu there instead.
+function installApplicationMenu() {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: app.name,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
+      {
+        label: 'Edit',
+        submenu: [
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'selectAll' },
+        ],
+      },
+      {
+        label: 'View',
+        submenu: [
+          { role: 'reload' },
+          { role: 'toggleDevTools' },
+          { type: 'separator' },
+          { role: 'resetZoom' },
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { type: 'separator' },
+          { role: 'togglefullscreen' },
+        ],
+      },
+    ])
+  );
+}
+
 app.whenReady().then(() => {
   if (process.platform === 'linux') {
     try {
@@ -3280,6 +3476,7 @@ app.whenReady().then(() => {
     } catch {}
   }
 
+  installApplicationMenu();
   createWindow();
   initIndexer();
 

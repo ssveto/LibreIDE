@@ -2,19 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const chokidar = require('chokidar');
 const { EventEmitter } = require('events');
-
-// Directory names are matched as path SEGMENTS (bounded by `/`), not as raw
-// substrings. A bare `/out/` would also match `layout.js`, `layout/`, or
-// `router/` — silently excluding unrelated files. `.DS_Store` and the LibreIDE
-// restore points are the only file-name patterns.
-const IGNORE_PATTERNS = [
-  /(^|\/)(node_modules|\.git|\.svn|\.hg|dist|build|out|\.next|\.nuxt|coverage|\.cache|\.vscode|\.idea|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.gradle|\.libreide)(\/|$)/,
-  /(^|\/)target\/(debug|release)(\/|$)/,
-  /(^|\/)\.DS_Store$/,
-  // LibreIDE's own SEARCH/REPLACE restore points must never be indexed or offered
-  // as `/` mentions.
-  /\.libreIDE-[\w.-]*\.bak$/,
-];
+const ignore = require('ignore');
+const { isIgnoredPath } = require('./ignore');
+const { MAX_FILE_BYTES: MAX_FILE_SIZE, isTextName } = require('./filePolicy');
 
 const TEXT_EXTENSIONS = new Set([
   '.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs',
@@ -28,12 +18,123 @@ const TEXT_EXTENSIONS = new Set([
   '.dockerfile', '.makefile', '.vue', '.svelte',
 ]);
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB
+// Project-local ignore files, applied with git semantics on top of the
+// hardcoded defaults. `.ideignore` is the escape hatch for "hide this from my
+// IDE but keep it in git".
+const IGNORE_FILE_NAMES = ['.gitignore', '.ignore', '.ideignore'];
+const IGNORE_FILE_SET = new Set(IGNORE_FILE_NAMES);
+
+function readIgnoreMatchers(dir) {
+  const layers = [];
+  for (const name of IGNORE_FILE_NAMES) {
+    let content;
+    try {
+      content = fs.readFileSync(path.join(dir, name), 'utf8');
+    } catch {
+      continue;
+    }
+    if (!content || !content.trim()) continue;
+    try {
+      const ig = ignore();
+      ig.add(content);
+      layers.push({ dir, ig });
+    } catch {
+      // A malformed ignore file contributes no rules.
+    }
+  }
+  return layers;
+}
+
+function findGitRoot(start) {
+  let dir = path.resolve(start);
+  for (;;) {
+    try {
+      if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    } catch {
+      return null;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// Rules from a `.gitignore` above the selected folder still apply (matches how
+// `rg` and git behave when you open a subdirectory of a repository).
+function loadAncestorIgnoreLayers(root) {
+  const gitRoot = findGitRoot(root);
+  if (!gitRoot) return [];
+  const dirs = [];
+  let dir = path.resolve(root);
+  while (dir !== gitRoot) {
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+    dirs.push(dir);
+  }
+  dirs.reverse(); // shallow -> deep so nested rules win
+  const layers = [];
+  for (const d of dirs) {
+    for (const layer of readIgnoreMatchers(d)) layers.push(layer);
+  }
+  return layers;
+}
+
+function relPosix(from, to) {
+  const rel = path.relative(from, to);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join('/');
+}
+
+// Last-match-wins across the layer stack, so a nested `!` re-include overrides
+// an outer rule. `isDir === undefined` tests both the file and directory form
+// (the watcher cannot always tell).
+function testLayer(layer, absPath, isDir) {
+  const rel = relPosix(layer.dir, absPath);
+  if (rel == null) return null;
+  const subjects = isDir === true
+    ? [rel + '/']
+    : isDir === false
+      ? [rel]
+      : [rel, rel + '/'];
+  let ignored = false;
+  let unignored = false;
+  for (const subject of subjects) {
+    let res;
+    try {
+      res = layer.ig.test(subject);
+    } catch {
+      continue;
+    }
+    if (res.ignored) ignored = true;
+    if (res.unignored) unignored = true;
+  }
+  if (ignored) return 'ignored';
+  if (unignored) return 'unignored';
+  return null;
+}
+
+function layeredIgnored(layers, absPath, isDir) {
+  let ignored = false;
+  for (const layer of layers) {
+    const verdict = testLayer(layer, absPath, isDir);
+    if (verdict === 'ignored') ignored = true;
+    else if (verdict === 'unignored') ignored = false;
+  }
+  return ignored;
+}
 
 function isUnder(parent, child) {
   if (parent === child) return true;
   const rel = path.relative(parent, child);
   return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+// Case-insensitive compare would matter on win32/mac, separator normalizing
+// does too — chokidar and path.join can disagree (see _onFileRemoved).
+function sameIndexPath(a, b) {
+  const norm = (v) => String(v == null ? '' : v).replace(/\\/g, '/');
+  return norm(a && a.path) === norm(b);
 }
 
 class FileIndexer extends EventEmitter{
@@ -48,6 +149,8 @@ class FileIndexer extends EventEmitter{
     this.index = [];
     this.watchers = [];
     this.onUpdate = null;
+    // root path -> flat list of { dir, ig } layers from gitignore-style files.
+    this._ignoreLayers = new Map();
   }
 
   setSources(sources) {
@@ -99,21 +202,37 @@ class FileIndexer extends EventEmitter{
     return this.sources.filter((s) => s.enabled).map((s) => s.path);
   }
 
+  // Combined hardcoded + gitignore judgment, shared by the walk and the watcher.
+  isIgnoredForRoot(root, absPath, isDir) {
+    if (isIgnoredPath(absPath, root)) return true;
+    const layers = this._ignoreLayers && this._ignoreLayers.get(root);
+    if (!layers || layers.length === 0) return false;
+    return layeredIgnored(layers, absPath, isDir);
+  }
+
   async buildIndex() {
     this.index = [];
+    this._ignoreLayers = new Map();
     for (const root of this.enabledRoots()) {
-      await this._walk(root, root);
+      const ancestors = loadAncestorIgnoreLayers(root);
+      const collected = [];
+      await this._walkDir(root, root, (rec) => {
+        if (!this.isDisabled(rec.path)) this.index.push(rec);
+      }, ancestors.slice(), collected);
+      this._ignoreLayers.set(root, ancestors.concat(collected));
     }
     this._notifyUpdate();
   }
 
-  async _walk(dir, root) {
-    await this._walkDir(dir, root, (rec) => {
-      if (!this.isDisabled(rec.path)) this.index.push(rec);
-    });
-  }
+  async _walkDir(dir, root, onFile, layers = [], collected = null) {
+    // Load this directory's own ignore rules first so they apply to its entries.
+    const own = readIgnoreMatchers(dir);
+    let active = layers;
+    if (own.length) {
+      active = layers.concat(own);
+      if (collected) for (const layer of own) collected.push(layer);
+    }
 
-  async _walkDir(dir, root, onFile) {
     let entries;
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -123,10 +242,12 @@ class FileIndexer extends EventEmitter{
 
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
-      if (IGNORE_PATTERNS.some((p) => p.test(fullPath))) continue;
+      if (isIgnoredPath(fullPath, root)) continue;
+      const isDir = entry.isDirectory();
+      if (layeredIgnored(active, fullPath, isDir)) continue;
 
-      if (entry.isDirectory()) {
-        await this._walkDir(fullPath, root, onFile);
+      if (isDir) {
+        await this._walkDir(fullPath, root, onFile, active, collected);
       } else if (entry.isFile()) {
         try {
           const stat = await fs.promises.stat(fullPath);
@@ -138,7 +259,7 @@ class FileIndexer extends EventEmitter{
             root,
             size: stat.size,
             mtime: stat.mtimeMs,
-            isText: TEXT_EXTENSIONS.has(ext),
+            isText: TEXT_EXTENSIONS.has(ext) || isTextName(entry.name),
             pinned: this.pinnedFiles.has(fullPath),
           });
         } catch {
@@ -152,9 +273,12 @@ class FileIndexer extends EventEmitter{
   // includes disabled files (flagged) so the UI can render unchecked rows.
   async scanDirectory(root) {
     const out = [];
+    const ancestors = loadAncestorIgnoreLayers(root);
+    const collected = [];
     await this._walkDir(root, root, (rec) => {
       out.push({ ...rec, enabled: !this.isDisabled(rec.path) });
-    });
+    }, ancestors.slice(), collected);
+    this._ignoreLayers.set(root, ancestors.concat(collected));
     out.sort((a, b) => a.relPath.localeCompare(b.relPath));
     return out;
   }
@@ -163,7 +287,9 @@ class FileIndexer extends EventEmitter{
     this.stopWatching();
     for (const root of this.enabledRoots()) {
       const watcher = chokidar.watch(root, {
-        ignored: (p) => IGNORE_PATTERNS.some((pattern) => pattern.test(p)),
+        // chokidar paths use backslashes on Windows; isIgnoredForRoot normalizes.
+        ignored: (p, stats) =>
+          this.isIgnoredForRoot(root, p, stats ? stats.isDirectory() : undefined),
         ignoreInitial: true,
         persistent: true,
         depth: 12,
@@ -173,21 +299,23 @@ class FileIndexer extends EventEmitter{
         },
       });
 
-      watcher.on('add', (p) => {
-        this._onFileAdded(p, root);
+      // Handlers await the async index update before broadcasting, so the
+      // `index-updated` count reflects the entry actually being added.
+      watcher.on('add', async (p) => {
+        await this._onFileAdded(p, root);
         this.emit('index-updated', this.index.length);
         this.emit('file-changed', { type: 'add', path: p });
-        });
+      });
       watcher.on('unlink', (p) => {
-        this._onFileRemoved(p),
+        this._onFileRemoved(p);
         this.emit('index-updated', this.index.length);
         this.emit('file-changed', { type: 'unlink', path: p });
-});
+      });
       watcher.on('change', (p) => {
-        this._onFileChanged(p),
+        this._onFileChanged(p);
         this.emit('index-updated', this.index.length);
         this.emit('file-changed', { type: 'change', path: p });
-});
+      });
 
       this.watchers.push(watcher);
     }
@@ -202,13 +330,20 @@ class FileIndexer extends EventEmitter{
     this.watchers = [];
   }
 
+  _maybeEmitIgnoreChange(fullPath) {
+    if (IGNORE_FILE_SET.has(path.basename(fullPath))) {
+      this.emit('ignore-rules-changed', fullPath);
+    }
+  }
+
   async _onFileAdded(fullPath, root) {
-    if (IGNORE_PATTERNS.some((p) => p.test(fullPath))) return;
+    this._maybeEmitIgnoreChange(fullPath);
+    if (this.isIgnoredForRoot(root, fullPath, false)) return;
     if (this.isDisabled(fullPath)) return;
     try {
       const stat = await fs.promises.stat(fullPath);
       if (!stat.isFile() || stat.size > MAX_FILE_SIZE) return;
-      if (this.index.some((f) => f.path === fullPath)) return;
+      if (this.index.some((f) => sameIndexPath(f, fullPath))) return;
 
       const ext = path.extname(fullPath).toLowerCase();
       this.index.push({
@@ -217,7 +352,7 @@ class FileIndexer extends EventEmitter{
         root,
         size: stat.size,
         mtime: stat.mtimeMs,
-        isText: TEXT_EXTENSIONS.has(ext),
+        isText: TEXT_EXTENSIONS.has(ext) || isTextName(path.basename(fullPath)),
         pinned: this.pinnedFiles.has(fullPath),
       });
       this._notifyUpdate();
@@ -225,13 +360,17 @@ class FileIndexer extends EventEmitter{
   }
 
   _onFileRemoved(fullPath) {
+    this._maybeEmitIgnoreChange(fullPath);
     const before = this.index.length;
-    this.index = this.index.filter((f) => f.path !== fullPath);
+    // chokidar emits Windows paths with backslashes while index entries were
+    // built through path.join as well — compare normalized, not raw.
+    this.index = this.index.filter((f) => !sameIndexPath(f, fullPath));
     if (this.index.length !== before) this._notifyUpdate();
   }
 
   async _onFileChanged(fullPath) {
-    const existing = this.index.find((f) => f.path === fullPath);
+    this._maybeEmitIgnoreChange(fullPath);
+    const existing = this.index.find((f) => sameIndexPath(f, fullPath));
     if (!existing) return;
     try {
       const stat = await fs.promises.stat(fullPath);
@@ -269,8 +408,14 @@ class FileIndexer extends EventEmitter{
       else if (rel.includes(q)) score = 400;
 
       if (score > 0) {
-        // Recently modified as tiebreaker
-        const recencyBonus = Math.min(f.mtime / 1e13, 50);
+        // Recently modified as a tiebreaker: 50 points for files changed in the
+        // last hour bucket, decaying linearly to 0 at 30 days. Quantized to
+        // hours so sub-second mtime jitter can't reorder equal-name matches.
+        const ageHours = Math.max(0, (Date.now() - Number(f.mtime || 0)) / 3600000);
+        const ageHoursFloor = Math.floor(ageHours);
+        const recencyBonus = ageHoursFloor >= 720
+          ? 0
+          : Math.max(0, Math.min(50, 50 * (1 - ageHoursFloor / 720)));
         scored.push({ file: f, score: score + recencyBonus });
       }
     }
@@ -292,6 +437,12 @@ class FileIndexer extends EventEmitter{
         this.onUpdate(this.index.length);
       } catch {}
     }
+  }
+
+  // Test seam so the module-level matcher (true helper, not exported) can be
+  // asserted directly, including Windows-style backslash inputs.
+  isIgnoredPathForTest(p, root = null) {
+    return isIgnoredPath(p, root);
   }
 }
 

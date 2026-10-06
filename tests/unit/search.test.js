@@ -234,6 +234,33 @@ describe('searchWorkspace (forced JS fallback engine)', () => {
     }
   });
 
+  it('skips binary files in the JS fallback', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-search-bin-'));
+    try {
+      const bin = path.join(dir, 'data.txt');
+      fs.writeFileSync(bin, Buffer.concat([Buffer.from('needle'), Buffer.from([0])]));
+      const txt = path.join(dir, 'real.txt');
+      fs.writeFileSync(txt, 'needle\n');
+      const files = [
+        { path: bin, relPath: 'data.txt', root: dir, size: 7, isText: true },
+        { path: txt, relPath: 'real.txt', root: dir, size: 7, isText: true },
+      ];
+      const prevPath = process.env.PATH;
+      process.env.PATH = '';
+      vi.resetModules();
+      const mod = await import('../../main/search.js');
+      try {
+        const res = await mod.searchWorkspace({ opts: OPTS({ query: 'needle' }), roots: [dir], files });
+        expect(res.results.map((r) => r.relPath)).toEqual(['real.txt']);
+      } finally {
+        process.env.PATH = prevPath;
+        vi.resetModules();
+      }
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+  });
+
   it('returns a friendly error for an invalid regex', async () => {
     const prevPath = process.env.PATH;
     process.env.PATH = '';

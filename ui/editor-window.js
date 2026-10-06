@@ -147,13 +147,15 @@
     if (!path || !view || !bridge) return;
 
     // Fix indentation/formatting before writing, preserving the file's style.
-    let content = view.state.doc.toString();
     let formatSkipped = false;
     if (window.LibreIDEEditor && typeof window.LibreIDEEditor.formatEditor === 'function') {
       const fmt = await window.LibreIDEEditor.formatEditor(view, path);
-      if (fmt && fmt.ok && typeof fmt.formatted === 'string') content = fmt.formatted;
+      if (fmt && fmt.ok && typeof fmt.formatted === 'string') { /* applied */ }
       else if (fmt && !fmt.skipped) formatSkipped = true;
     }
+    // The doc can change while formatting resolves (typing, remote reload);
+    // always save what is in the editor now, not the pre-format snapshot.
+    let content = view.state.doc.toString();
 
     const res = await bridge.saveFile({ filePath: path, content });
     if (res && res.ok) {

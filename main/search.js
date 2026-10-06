@@ -4,21 +4,15 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { extractSnippet } = require('./snippet');
+const { toRgIgnoreGlobs } = require('./ignore');
+const { MAX_FILE_BYTES, looksBinary } = require('./filePolicy');
 
 const MAX_RESULTS = 200;
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const RG_TIMEOUT_MS = 20000;
 const RG_MAX_BUFFER = 64 * 1024 * 1024;
 
-// Mirrors the FileIndexer ignore list so rg and the JS fallback agree.
-const IGNORE_GLOBS = [
-  '!node_modules/**', '!.git/**', '!.svn/**', '!.hg/**',
-  '!dist/**', '!build/**', '!out/**', '!.next/**', '!.nuxt/**',
-  '!coverage/**', '!.cache/**', '!.vscode/**', '!.idea/**',
-  '!__pycache__/**', '!.pytest_cache/**', '!.mypy_cache/**',
-  '!.ruff_cache/**', '!.gradle/**', '!.libreide/**', '!target/debug/**', '!target/release/**',
-  '!**/*.libreIDE-*.bak',
-];
+// Derived from the FileIndexer ignore list so rg and the walk never drift.
+const IGNORE_GLOBS = toRgIgnoreGlobs();
 
 let rgAvailable = null;
 let rgPathCache = null;
@@ -226,7 +220,9 @@ function scanWithIndex(files, opts) {
 
     let content;
     try {
-      content = fs.readFileSync(file.path, 'utf-8');
+      const buf = fs.readFileSync(file.path);
+      if (looksBinary(buf)) continue;
+      content = buf.toString('utf-8');
     } catch {
       continue;
     }
@@ -313,9 +309,12 @@ async function searchWorkspace({ opts, roots, files, disabledPaths }) {
     if (content === undefined) {
       try {
         const stat = await fs.promises.stat(hit.path);
-        content = stat.size > MAX_FILE_BYTES
-          ? null
-          : await fs.promises.readFile(hit.path, 'utf-8');
+        if (stat.size > MAX_FILE_BYTES) {
+          content = null;
+        } else {
+          const buf = await fs.promises.readFile(hit.path);
+          content = looksBinary(buf) ? null : buf.toString('utf-8');
+        }
       } catch {
         content = null;
       }

@@ -14,22 +14,25 @@ const { chunkFile } = require('./chunker');
 const { VectorStore } = require('./vectorStore');
 const { getFileSymbols } = require('../symbols');
 const { heuristicSymbols } = require('./heuristicSymbols');
+const treeSitter = require('./treeSitter');
+const { MAX_FILE_BYTES, looksBinary } = require('../filePolicy');
 
-// Matches search.js's read cap: never embed more than this from one file.
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
-
-// Symbol source order: caller-supplied -> ctags (when installed) -> built-in
-// heuristic extractor. The heuristic keeps chunk boundaries declaration-aligned
-// even without ctags. Runs in the worker so ctags' synchronous spawns stay off
-// the main thread.
-// TODO(tree-sitter): replace the heuristic tier with web-tree-sitter tags.scm
-// queries behind this same [{name,line,kind}] seam (see docs/semantic-search.md).
-function resolveSymbols(file, content) {
+// Symbol source order: caller-supplied -> Tree-sitter (when a grammar is
+// available) -> ctags (when installed) -> built-in heuristic extractor. Each
+// tier keeps chunk boundaries declaration-aligned; later tiers cover languages
+// the earlier ones cannot parse. Runs in the worker so parsing/ctags' spawns
+// stay off the main thread. See docs/semantic-search.md.
+async function resolveSymbols(file, content) {
   if (Array.isArray(file.symbols)) return file.symbols;
+  const ext = path.extname(file.path);
+  try {
+    const ts = await treeSitter.treeSitterSymbols(content, ext);
+    if (ts && ts.length) return ts;
+  } catch { /* fall through to the next tier */ }
   let ctags = [];
   try { ctags = getFileSymbols(file.path, file.mtimeMs); } catch { ctags = []; }
   if (ctags.length) return ctags;
-  try { return heuristicSymbols(content, path.extname(file.path)); } catch { return []; }
+  try { return heuristicSymbols(content, ext); } catch { return []; }
 }
 
 let store = null;
@@ -65,6 +68,16 @@ async function handleInit(msg = {}) {
   const dim = kind === 'real' ? undefined : (Number(msg.dim) || 256);
   embedder = await resolveEmbedder(kind, dim, msg.modelPath, msg.tokenizerPath);
   storePath = msg.storePath || null;
+
+  // Optional Tree-sitter symbol tier: main resolves the grammar/query dirs and
+  // hands them over. Absent/empty dirs leave the ctags/heuristic tiers in play.
+  if (msg.treeSitter && typeof msg.treeSitter === 'object') {
+    treeSitter.configure({
+      grammarDir: msg.treeSitter.grammarDir || null,
+      queryDir: msg.treeSitter.queryDir || null,
+      runtimeWasmPath: msg.treeSitter.runtimeWasmPath || undefined,
+    });
+  }
 
   let loaded = false;
   if (storePath) {
@@ -104,7 +117,12 @@ async function handleEmbedFiles(files = [], force = false) {
           results.push({ fileKey: f.fileKey, ok: true, skipped: true, chunks: 0, reason: 'too-large' });
           continue;
         }
-        content = fs.readFileSync(f.path, 'utf-8');
+        const buf = fs.readFileSync(f.path);
+        if (looksBinary(buf)) {
+          results.push({ fileKey: f.fileKey, ok: true, skipped: true, chunks: 0, reason: 'binary' });
+          continue;
+        }
+        content = buf.toString('utf-8');
       } catch (err) {
         results.push({ fileKey: f.fileKey, ok: false, error: err.message });
         continue;
@@ -114,7 +132,7 @@ async function handleEmbedFiles(files = [], force = false) {
         path: f.path,
         relPath: f.relPath,
         content,
-        symbols: resolveSymbols(f, content),
+        symbols: await resolveSymbols(f, content),
       });
 
       if (chunks.length === 0) {

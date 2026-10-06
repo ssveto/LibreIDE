@@ -84,7 +84,50 @@ build still works — the app just downloads the model on first run instead. See
 
 ---
 
-## 4. App icon
+## 4. Bundle the Tree-sitter grammars (`npm run fetch:treesitter`)
+
+Semantic search chunks files at declaration boundaries, and Tree-sitter is the
+preferred symbol source. Its grammars, like the model, are **not committed**
+(`resources/tree-sitter/grammars/` is gitignored). Without them the app falls
+back to ctags/heuristics, so this step is optional.
+
+Run this **before** building if you want the grammars shipped **inside the
+installer**:
+
+```bash
+npm run fetch:treesitter
+```
+
+What it does:
+
+- Downloads the curated prebuilt grammars from the pinned
+  `@vscode/tree-sitter-wasm` release listed in
+  `resources/tree-sitter/manifest.json` (JavaScript/TypeScript/TSX, Python, Go,
+  Rust, Java, PHP, Ruby, CSS, Bash; ~10 MB total) into
+  `resources/tree-sitter/grammars/`.
+- Verifies each SHA-256 from the manifest.
+- electron-builder then copies `resources/tree-sitter/**` into the packaged app
+  via `extraResources`; the app resolves it from `process.resourcesPath`.
+
+The committed queries in `resources/tree-sitter/queries/` are always shipped;
+only the grammar wasms are fetched. The runtime itself (`web-tree-sitter`) is a
+production dependency and is bundled automatically.
+
+Overrides (useful for mirrors or a smaller set):
+
+```bash
+LIBREIDE_TS_BASE_URL=https://example.com/wasm/ \
+LIBREIDE_TS_GRAMMARS=javascript,typescript,python \
+npm run fetch:treesitter
+```
+
+If the manifest is missing or a download is skipped, the command exits 0 and the
+build still works — the app just uses the ctags/heuristic symbol tiers. See
+`resources/tree-sitter/README.md` and `docs/semantic-search.md` for details.
+
+---
+
+## 5. App icon
 
 The single source icon is **`build/icon.png`** (1024×1024). electron-builder 26
 derives every platform format from it automatically:
@@ -102,7 +145,7 @@ The script is a convenience only and is not invoked by the build.
 
 ---
 
-## 5. Build commands
+## 6. Build commands
 
 | Platform | Command | Must run on | Typical output |
 | --- | --- | --- | --- |
@@ -146,7 +189,7 @@ because of the macOS host restriction; run one command per platform.
 
 ---
 
-## 6. Platform notes
+## 7. Platform notes
 
 ### Windows
 
@@ -154,7 +197,7 @@ because of the macOS host restriction; run one command per platform.
   (`oneClick: false`, `allowToChangeInstallationDirectory: true`) so users can
   pick an install directory.
 - Unsigned installers trigger the Microsoft SmartScreen "unknown publisher"
-  prompt. Signing is optional; see §8.
+  prompt. Signing is optional; see §9.
 - The `onnxruntime-node` and `tokenizers` packages already contain the Windows
   native binaries, and they are `asarUnpack`ed, so no native rebuild is needed.
 
@@ -162,7 +205,7 @@ because of the macOS host restriction; run one command per platform.
 
 - Targets: `dmg` and `zip`.
 - The build is unsigned by default, so Gatekeeper will warn. For local testing,
-  right-click → Open. For distribution, sign and notarize; see §8.
+  right-click → Open. For distribution, sign and notarize; see §9.
 - To keep the app small you can ship without the model and let it download on
   first run.
 
@@ -181,12 +224,13 @@ because of the macOS host restriction; run one command per platform.
 
 ---
 
-## 7. What gets packaged
+## 8. What gets packaged
 
 - `files`: `main.js`, the three preload scripts, `main/**`, `ui/**`, and
   `package.json`.
-- `extraResources`: `resources/models/**` → `resources/models/` inside the app,
-  read via `process.resourcesPath`.
+- `extraResources`: `resources/models/**`, `resources/rg/**`, and
+  `resources/tree-sitter/**` → the same subpaths inside the app, read via
+  `process.resourcesPath`.
 - `asarUnpack`: the native parts of `onnxruntime-node`, `onnxruntime-common`,
   and `tokenizers`, so their `.node`/`.dll`/`.so` files are loadable outside the
   asar archive.
@@ -201,13 +245,14 @@ External command-line tools:
   (see `resources/rg/README.md`), and `electron-builder` ships it via
   `extraResources`. `main/search.js` resolves it from `process.resourcesPath`,
   falling back to `rg` on `PATH` and then to an in-memory JS scan.
-- `ctags` (universal-ctags) is **not bundled**; when present it improves symbol
-  extraction, otherwise the app uses its built-in heuristic symbol parser
+- `ctags` (universal-ctags) is **not bundled**. Tree-sitter is the preferred
+  symbol source when its grammars are bundled (see §4); ctags is the next
+  fallback, then the built-in heuristic symbol parser
   (`main/embed/heuristicSymbols.js`).
 
 ---
 
-## 8. Code signing (optional)
+## 9. Code signing (optional)
 
 Unsigned builds work but show OS warnings. electron-builder reads the usual
 environment variables:
@@ -221,7 +266,7 @@ Do not commit certificates or passwords. Configuration lives under
 
 ---
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 - **`ui/editor.bundle.js` missing / stale** → `npm run build:editor` (the
   `dist*` scripts do this for you).
@@ -236,3 +281,6 @@ Do not commit certificates or passwords. Configuration lives under
 - **Semantic search is unavailable** → the model download was skipped and the
   first-run download has not completed; run `npm run fetch:model` or let the app
   fetch it.
+- **Symbol chunks look heuristic, not declaration-exact** → the Tree-sitter
+  grammars were not fetched; run `npm run fetch:treesitter` before building (or
+  install `ctags`).

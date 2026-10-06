@@ -154,7 +154,14 @@ function poolToVector(tensor, dim, attentionMask) {
     return out;
   }
   // Token-level output: [1, seq, dim] -> masked mean pool over the sequence.
+  // The real stride is the tensor's own last dimension; pooling with a stale
+  // expected dim silently mixes token rows into a unit-norm noise vector that
+  // would be persisted into the index, so refuse the mismatch outright.
   if (dims.length === 3) {
+    const stride = Number(dims[2]) || 0;
+    if (stride && stride !== dim) {
+      throw new Error(`embedder output dim mismatch: got ${stride}, expected ${dim}`);
+    }
     const seq = dims[1];
     const out = new Float32Array(dim);
     const maskData = attentionMask && attentionMask.data;
@@ -381,8 +388,11 @@ function unpackedPath(p) {
 function resolveModelDownload(opts = {}) {
   const env = opts.env || process.env;
   const defaults = opts.defaults || DEFAULT_MODEL;
+  // Model ids can arrive from app settings/UI. Strip anything that could be a
+  // path (separators, `..`) — only a safe single directory name is accepted.
+  const renderedId = sanitizeModelId(opts.modelId || defaults.id);
   const resolved = {
-    modelId: opts.modelId || defaults.id,
+    modelId: renderedId,
     url: opts.url || env.LIBREIDE_MODEL_URL || null,
     sha256: opts.sha256 || env.LIBREIDE_MODEL_SHA256 || null,
     bytes: defaults.bytes,
@@ -409,11 +419,39 @@ function resolveModelDownload(opts = {}) {
     }
     break;
   }
-  return resolved.url ? resolved : null;
+  // Downloads become executable/native inputs, so non-https sources (centered
+  // MITM poisoning) are refused unless a caller explicitly opts in for dev.
+  if (resolved.url) {
+    let parsedUrl;
+    try { parsedUrl = new URL(resolved.url); } catch {
+      throw new Error(`invalid model URL: ${resolved.url}`);
+    }
+    if (parsedUrl.protocol !== 'https:' && opts.allowHttp !== true) {
+      throw new Error('model downloads require https');
+    }
+    return resolved;
+  }
+  return null;
+}
+
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// Reject model ids that could carry path material, separators, or `..`.
+function sanitizeModelId(modelId) {
+  const s = String(modelId == null ? '' : modelId).trim();
+  if (!MODEL_ID_RE.test(s)) {
+    throw new Error(`invalid model id: ${JSON.stringify(modelId)}`);
+  }
+  return s;
 }
 
 function modelPaths(userDataPath, modelId = DEFAULT_MODEL.id) {
-  const dir = path.join(defaultModelDir(userDataPath), modelId);
+  // Defense in depth: modelIds may arrive from app settings/UI, so clamp to
+  // bundled defaults when anything path-like slips through.
+  const safeId = MODEL_ID_RE.test(String(modelId || '').trim())
+    ? String(modelId).trim()
+    : DEFAULT_MODEL.id;
+  const dir = path.join(defaultModelDir(userDataPath), safeId);
   return {
     dir,
     model: path.join(dir, DEFAULT_MODEL_FILE),

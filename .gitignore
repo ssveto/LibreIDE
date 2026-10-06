@@ -13,6 +13,10 @@ resources/models/*/
 # Bundled ripgrep binaries (fetched via `npm run fetch:rg`).
 resources/rg/*/
 
+# Bundled Tree-sitter grammar wasms (fetched via `npm run fetch:treesitter`).
+# Query files + manifest stay committed.
+resources/tree-sitter/grammars/
+
 AGENTS.md
 
 # Restore points for SEARCH/REPLACE applies (tests and manual edits).

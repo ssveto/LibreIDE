@@ -169,7 +169,16 @@ class VectorStore {
     const magic = Buffer.from(MAGIC, 'ascii');
     const lenBuf = Buffer.alloc(4);
     lenBuf.writeUInt32BE(headerBuf.length, 0);
-    fs.writeFileSync(filePath, Buffer.concat([magic, lenBuf, headerBuf, dataBuf]));
+    // Write to a temp file and rename: a crash mid-save must never truncate
+    // the live index (a truncated file costs a full re-embed on every boot).
+    const tmp = `${filePath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, Buffer.concat([magic, lenBuf, headerBuf, dataBuf]));
+    try {
+      fs.renameSync(tmp, filePath);
+    } catch (err) {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+      throw err;
+    }
     return meta.items.length;
   }
 

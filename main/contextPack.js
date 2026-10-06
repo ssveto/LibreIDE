@@ -24,8 +24,8 @@ const DEFAULT_BUDGET_BYTES = 32 * 1024;
 const MIN_BUDGET_BYTES = 4 * 1024;
 const MAX_BUDGET_BYTES = 512 * 1024;
 
-// Mirrors search.js: never read more than this for snippet materialization.
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
+// Never read more than this for snippet materialization.
+const { MAX_FILE_BYTES, looksBinary } = require('./filePolicy');
 // A merged cluster is split once it would exceed this many lines, so a file
 // with dense hits does not collapse into a whole-file paste.
 const MAX_MERGED_LINES = 600;
@@ -83,11 +83,14 @@ async function readFileCached(p, cache) {
   try {
     const stat = await fs.promises.stat(p);
     if (stat.isFile() && stat.size <= MAX_FILE_BYTES) {
-      val = {
-        content: await fs.promises.readFile(p, 'utf-8'),
-        mtimeMs: stat.mtimeMs,
-        size: stat.size,
-      };
+      const buf = await fs.promises.readFile(p);
+      if (!looksBinary(buf)) {
+        val = {
+          content: buf.toString('utf-8'),
+          mtimeMs: stat.mtimeMs,
+          size: stat.size,
+        };
+      }
     }
   } catch {
     val = null;

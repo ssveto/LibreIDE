@@ -305,16 +305,26 @@ export function highlightLines(code, input) {
 
 // ---------- Formatting (Prettier) ----------
 
+// Documents above this size are skipped: Prettier's parse runs on the
+// renderer's main thread, and a generated/minified file can freeze the whole
+// shell for seconds. `formatEditor` reports this as `skipped`, and Save falls
+// back to writing the unformatted content.
+const MAX_FORMAT_BYTES = 512 * 1024;
+
 // Format the whole document in place. Preserves the file's indentation style and
 // the cursor/scroll. Returns:
 //   { ok: true, formatted }        formatting applied (or already clean)
-//   { ok: false, skipped: true }   unsupported file type
+//   { ok: false, skipped: true }   unsupported file type or oversized document
 //   { ok: false, error }           Prettier could not parse the document
 export async function formatEditor(view, fileName) {
   if (!view) return { ok: false, skipped: true };
   if (!isFormatSupported(fileName)) return { ok: false, skipped: true };
 
   const code = view.state.doc.toString();
+  if (new TextEncoder().encode(code).length > MAX_FORMAT_BYTES) {
+    console.warn('Formatting skipped: document too large');
+    return { ok: false, skipped: true };
+  }
   const { useTabs, tabWidth } = detectIndent(code);
   let formatted;
   try {
@@ -325,7 +335,14 @@ export async function formatEditor(view, fileName) {
   }
   if (formatted == null) return { ok: false, skipped: true };
 
+  // Formatting is async; keystrokes typed during the await would be silently
+  // lost when the whole document is replaced. If the doc moved underneath us,
+  // skip rather than clobber the newer content.
   if (formatted !== code) {
+    if (view.state.doc.toString() !== code) {
+      console.warn('Formatting skipped: document changed during formatting');
+      return { ok: false, skipped: true };
+    }
     const head = view.state.selection.main.head;
     const scrollTop = view.scrollDOM ? view.scrollDOM.scrollTop : 0;
     const scrollLeft = view.scrollDOM ? view.scrollDOM.scrollLeft : 0;

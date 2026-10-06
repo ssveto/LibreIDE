@@ -4,22 +4,32 @@
 // hostname matching (including the `file://` renderer case, which yields an
 // empty hostname) can be unit-tested without launching Electron.
 
+// Host matching is anchored at a label boundary so look-alike hosts
+// (`notgemini.google.com.evil.io`) or suffix collisions (`enjoyz.ai`) can
+// never be recognized as a service. This result decides service identity
+// (credentials, partitions), so it must not be fuzzy.
+const SERVICE_HOSTS = {
+  gemini: /(^|\.)gemini\.google\.com$/,
+  deepseek: /(^|\.)deepseek\.com$/,
+  glm: /(^|\.)z\.ai$/,
+  kimi: /(^|\.)kimi\.com$|(^|\.)moonshot\.cn$/,
+  chatgpt: /(^|\.)chatgpt\.com$|(^|\.)chat\.openai\.com$/,
+  claude: /(^|\.)claude\.ai$/,
+  qwen: /(^|\.)qwen\.ai$/,
+  mistral: /(^|\.)mistral\.ai$/,
+  minimax: /(^|\.)minimax\.io$/,
+};
+
 function getActiveService(url) {
   try {
     const host = new URL(url).hostname;
-    if (host.includes('gemini.google.com')) return 'gemini';
-    if (host.includes('deepseek.com')) return 'deepseek';
-    if (host.endsWith('z.ai')) return 'glm';
-    if (host.includes('kimi.com') || host.includes('moonshot.cn')) return 'kimi';
-    if (host.endsWith('chatgpt.com') || host.endsWith('chat.openai.com')) return 'chatgpt';
-    if (host.endsWith('claude.ai')) return 'claude';
-    if (host.endsWith('qwen.ai')) return 'qwen';
-    if (host.endsWith('mistral.ai')) return 'mistral';
-    if (host.endsWith('minimax.io')) return 'minimax';
+    for (const service of Object.keys(SERVICE_HOSTS)) {
+      if (SERVICE_HOSTS[service].test(host)) return service;
+    }
     return 'unknown';
   } catch {
     return 'unknown';
   }
 }
 
-module.exports = { getActiveService };
+module.exports = { getActiveService, SERVICE_HOSTS };

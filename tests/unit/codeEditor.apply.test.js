@@ -132,6 +132,86 @@ describe('applyEdits', () => {
     expect(fs.existsSync(first[0].bakPath)).toBe(true);
     expect(fs.readFileSync(first[0].bakPath, 'utf8')).toBe('v1\n');
   });
+
+  // Regression: a batch may contain two edits to the same file. Ops precomputed
+  // at validation time are stale once the first block mutates the content; the
+  // apply must re-resolve against the live file instead of splicing by offset.
+  it('applies two edits to the same file without corrupting content in between', () => {
+    const abs = write('a.js', 'AAAA\nBBBB\nCCCC\nDDDD\nEEEE\n');
+    const edits = parseEdits([
+      'FILE: a.js',
+      '<<<<<<< SEARCH',
+      'AAAA',
+      '=======',
+      'AAAA12',
+      '>>>>>>> REPLACE',
+      '',
+      'FILE: a.js',
+      '<<<<<<< SEARCH',
+      'CCCC',
+      '=======',
+      'CCCC56',
+      '>>>>>>> REPLACE',
+    ].join('\n'));
+
+    const validated = validateEdits(edits, [ws]);
+    expect(validated.ok).toBe(true);
+
+    const results = applyEdits(validated.edits);
+    expect(results[0].ok).toBe(true);
+    expect(results[1].ok).toBe(true);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('AAAA12\nBBBB\nCCCC56\nDDDD\nEEEE\n');
+  });
+
+  it('fails a consumed-SEARCH second block cleanly, never splicing stale offsets', () => {
+    const abs = write('a.js', 'one\ntwo\n');
+    const edits = parseEdits([
+      'FILE: a.js',
+      '<<<<<<< SEARCH',
+      'one',
+      '=======',
+      'ONE',
+      '>>>>>>> REPLACE',
+      '',
+      'FILE: a.js',
+      '<<<<<<< SEARCH',
+      'one',
+      '=======',
+      'SNEAK',
+      '>>>>>>> REPLACE',
+    ].join('\n'));
+
+    // The second block validated fine against the pre-mutation content...
+    const validated = validateEdits(edits, [ws]);
+    expect(validated.edits[0].ok).toBe(true);
+    expect(validated.edits[1].ok).toBe(true);
+
+    const results = applyEdits(validated.edits);
+    expect(results[0].ok).toBe(true);
+    // ...but at apply time its SEARCH is gone: the block must fail, and the
+    // file must contain only the first edit (no stray splice products).
+    expect(results[1].ok).toBe(false);
+    expect(results[1].error).toMatch(/not found/i);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('ONE\ntwo\n');
+  });
+
+  it('applies edits to a CRLF file consistently with the preview', () => {
+    const abs = write('a.js', 'first\r\nsecond\r\nthird\r\n');
+    const edits = parseEdits('FILE: a.js\n<<<<<<< SEARCH\nsecond\n=======\nTWO\n>>>>>>> REPLACE');
+
+    // Validate once; use the same batch for both preview and apply.
+    const validated = validateEdits(edits, [ws]);
+    expect(validated.ok).toBe(true);
+
+    // The rendered preview must agree with what is written to disk.
+    const preview = previewEdits(validated.edits);
+    expect(preview.previews[0].ok).toBe(true);
+    expect(preview.previews[0].updated).toBe('first\nTWO\nthird\n');
+
+    const results = applyEdits(validated.edits, [ws]);
+    expect(results[0].ok).toBe(true);
+    expect(fs.readFileSync(abs, 'utf8')).toBe('first\nTWO\nthird\n');
+  });
 });
 
 describe('parse -> validate -> apply restore point', () => {

@@ -44,6 +44,13 @@ async function main() {
     return;
   }
 
+  // The weights are loaded natively by onnxruntime; installing them without a
+  // verified checksum would make a corrupted or tampered artifact look valid.
+  if (!resolved.sha256) {
+    console.error('[fetch:model] refusing to install without a checksum: set MODEL_SHA256 for this URL.');
+    process.exit(1);
+  }
+
   const modelId = resolved.modelId || DEFAULT_MODEL.id;
   const dir = path.join(__dirname, '..', 'resources', 'models', modelId);
   const dest = path.join(dir, 'model.onnx');

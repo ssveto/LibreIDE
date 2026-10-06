@@ -86,6 +86,14 @@ async function main() {
     return;
   }
 
+  // The downloaded binary is executed by the app for every search. Installing
+  // it without a verified checksum would make a compromised mirror (or stale
+  // cache) indistinguishable from the real artifact.
+  if (!sha256) {
+    console.error(`[fetch:rg] refusing to install without a checksum: set RG_SHA256 for this URL.`);
+    process.exit(1);
+  }
+
   const outDir = path.join(RG_DIR, key);
   const outPath = path.join(outDir, binaryName);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-rg-'));

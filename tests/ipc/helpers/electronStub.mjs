@@ -107,6 +107,14 @@ export function createElectron() {
     getSelectedStorageBackend: () => state.encryptionBackend,
   };
 
+  // The app forces a dark Chromium theme and installs a minimal application
+  // menu; neither needs real Chromium behaviour in the IPC harness.
+  const nativeTheme = { themeSource: 'system', shouldUseDarkColors: false };
+  const Menu = {
+    setApplicationMenu: (menu) => { state.applicationMenu = menu; },
+    buildFromTemplate: (template) => template,
+  };
+
   class BrowserWindow extends EventEmitter {
     constructor(opts = {}) {
       super();
@@ -169,5 +177,5 @@ export function createElectron() {
     defaultSession: makeSession(),
   };
 
-  return { app, ipcMain, dialog, safeStorage, BrowserWindow, WebContentsView, session, default: {} };
+  return { app, ipcMain, dialog, safeStorage, BrowserWindow, WebContentsView, session, nativeTheme, Menu, default: {} };
 }

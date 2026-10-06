@@ -30,8 +30,9 @@ QUERY (per search, only when enabled)
 
 | File | Responsibility |
 |---|---|
-| `main/embed/chunker.js` | Symbol-aware chunking. ctags/heuristic symbols → column-0 heuristic → line/char budget splitting. Skips binary/empty. |
-| `main/embed/heuristicSymbols.js` | Built-in fallback symbol extractor (no ctags needed): brace/indent languages, CSS, HTML, Markdown. |
+| `main/embed/chunker.js` | Symbol-aware chunking. Tree-sitter/ctags/heuristic symbols → column-0 heuristic → line/char budget splitting. Skips binary/empty. |
+| `main/embed/treeSitter.js` | Primary symbol tier: lazy `web-tree-sitter` parse driven by per-language `tags.scm`-style queries (`resources/tree-sitter/queries/`), pruned to outermost declarations. Degrades to null when the runtime/grammar/query is absent. |
+| `main/embed/heuristicSymbols.js` | Built-in fallback symbol extractor (no ctags/grammar needed): brace/indent languages, CSS, HTML, Markdown. |
 | `main/embed/stubEmbedder.js` | Deterministic FNV-1a hashing embedder. Test/fallback stand-in; no deps. |
 | `main/embed/vectorStore.js` | Flat in-memory store, similarity search, mtime-keyed files, versioned disk persistence. |
 | `main/embed/rrf.js` | Reciprocal Rank Fusion: `1/(k+rank)`, best-rank dedup per list. |
@@ -77,6 +78,14 @@ Integration points: `main.js` (orchestration + IPC), `main/contextPack.js`
   that measurably degrades quality — install `tokenizers` for real runs.
   Sequence length is truncated to 512 tokens.
 - **Store:** `userData/vector-index.bin`, versioned by `{ modelId, dim }`.
+- **Symbols:** Tree-sitter is the preferred declaration source, with the tier
+  order caller-supplied → Tree-sitter → ctags → heuristic. Grammars are the
+  curated `@vscode/tree-sitter-wasm` wasms fetched by
+  `npm run fetch:treesitter` into `resources/tree-sitter/grammars/` (gitignored,
+  shipped via `extraResources`); the committed queries live in
+  `resources/tree-sitter/queries/`. `web-tree-sitter` is the runtime. When a
+  grammar/query is missing the tier returns null and ctags/heuristics take over,
+  so no grammar bundle is required.
 
 ## Model provisioning
 
@@ -108,6 +117,8 @@ from the asar via `asarUnpack`; model weights live outside it.
 Every layer degrades rather than throwing:
 
 - Native addon or model missing → worker falls back to the stub embedder.
+- Tree-sitter runtime, grammar, or query missing → symbol extraction falls
+  through to ctags (if installed) then the heuristic extractor.
 - Semantic query throws → `build-context-pack` returns lexical-only.
 - Index missing/stale → versioned store forces a rebuild.
 - No download URL configured → auto-download is skipped; indexing proceeds.
@@ -121,7 +132,10 @@ against `tests/e2e/fixtures/chat/*.html` via `launchApp`. **No test downloads a
 model or touches a live site.**
 
 - Unit: `tests/unit/embed/*` (chunker, rrf, vectorStore, mapHits, stubEmbedder,
-  indexer, taskWorker, model, packaging) and `tests/unit/contextPack.semantic.test.js`.
+  indexer, taskWorker, model, treeSitter, packaging) and
+  `tests/unit/contextPack.semantic.test.js`. The Tree-sitter real-grammar tests
+  load wasms from the `@vscode/tree-sitter-wasm` dev dependency and skip cleanly
+  when the optional runtime is not installed.
 - IPC: `tests/ipc/semantic.ipc.test.js` (toggle, status, hybrid build, fallback,
   model management).
 - E2E: `tests/e2e/semantic.spec.js` (onboarding, enable→index→ready, fallback,
@@ -129,24 +143,23 @@ model or touches a live site.**
 
 ## Roadmap / follow-ups
 
-- **Tree-sitter symbol extraction.** Replace the built-in heuristic symbol
-  parser (`main/embed/heuristicSymbols.js`) and the optional ctags tier with
-  `web-tree-sitter` (MIT): ship the runtime wasm (~0.3 MB) plus a curated set of
-  language grammars (~12 MB; do **not** ship the ~49 MB all-languages bundle),
-  lazy-load one grammar per extension in the worker, and derive symbols from each
-  grammar's `tags.scm` (`@definition.*` / `@name`) instead of hand-written
-  node-type maps. It slots into the same `[{name,line,kind}]` seam
-  (`resolveSymbols` in `main/embed/worker.js`), so the chunker/indexer need no
-  changes; fall back to the heuristic extractor when a grammar is missing.
+- **Tree-sitter symbol extraction — shipped (worker seam).**
+  `main/embed/treeSitter.js` lazily loads `web-tree-sitter` (MIT) and a curated
+  set of grammar wasms (~10 MB, fetched via `npm run fetch:treesitter`; do **not**
+  ship the ~49 MB all-languages bundle), parses one grammar per extension in the
+  worker, and derives symbols from per-language queries
+  (`resources/tree-sitter/queries/*.scm`, `@definition.*` / `@name`). It slots
+  into the same `[{name,line,kind}]` seam (`resolveSymbols` in
+  `main/embed/worker.js`) with the tier order caller → Tree-sitter → ctags →
+  heuristic, so the chunker/indexer need no changes and a missing grammar falls
+  back. Nested definitions are pruned to outermost declarations.
   Note: **`rg` and Tree-sitter are orthogonal** — `rg` is corpus-wide text
   search (search panel, reference expansion, the lexical half of the pack);
   Tree-sitter is single-file parsing. Tree-sitter does not replace `rg`.
   - **Follow-on (wider blast radius):** Tree-sitter could also replace
     `getFileSymbols` in `main/symbols.js`, which `contextPack.js` uses for
     definition classification (`classifyHit` / `looksLikeDefinition`) and
-    `firstDeclaredName`. Keep the first cut scoped to the worker symbol seam
-    (`resolveSymbols` in `main/embed/worker.js`); treat the `main/symbols.js` /
-    `contextPack.js` swap as a separate follow-on, since it changes pack
+    `firstDeclaredName`. Keep that swap separate, since it changes pack
     classification and symbol naming across the whole app.
 
 ## Non-goals (deferred)

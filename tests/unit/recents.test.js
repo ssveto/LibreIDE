@@ -44,6 +44,17 @@ describe('matchConversation', () => {
     expect(matchConversation('bogus', 'https://chat.deepseek.com/a/chat/s/x')).toBeNull();
     expect(matchConversation('deepseek', undefined)).toBeNull();
   });
+
+  it('never throws on a malformed percent-escape in the conversation id', () => {
+    // decodeURIComponent URIErrors on bad escapes; navigation on such a URL
+    // must still record an entry rather than abort the listener.
+    expect(() =>
+      matchConversation('claude', 'https://claude.ai/chat/%E0%A4%A')
+    ).not.toThrow();
+    expect(matchConversation('claude', 'https://claude.ai/chat/%E0%A4%A')?.id).toBe(
+      '%E0%A4%A'
+    );
+  });
 });
 
 describe('upsertRecent', () => {

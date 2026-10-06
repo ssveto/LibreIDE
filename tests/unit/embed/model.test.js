@@ -63,6 +63,13 @@ describe('model: poolToVector', () => {
     const t = { data: Float32Array.from([5]), dims: [1, 1] };
     expect(Array.from(poolToVector(t, 3))).toEqual([5, 0, 0]);
   });
+
+  it('refuses to pool a token-level tensor whose width differs from the expected dim', () => {
+    // A 768-wide model pooled with a stale 384-dim stride would otherwise
+    // persist a unit-norm noise vector into the index.
+    const t = { data: Float32Array.from({ length: 2 * 768 }, () => 1), dims: [1, 2, 768] };
+    expect(() => poolToVector(t, 384)).toThrow(/dim mismatch/);
+  });
 });
 
 describe('model: paths', () => {
@@ -71,6 +78,14 @@ describe('model: paths', () => {
     expect(dir).toBe(path.join('/ud', 'models'));
     const p = modelPaths('/ud', 'x-model');
     expect(p.model).toBe(path.join('/ud', 'models', 'x-model', 'model.onnx'));
+  });
+
+  it('clamps path-traversal model ids back into the models dir', () => {
+    const dir = defaultModelDir('/ud');
+    for (const evil of ['../../etc', 'lambda/../../escape', '../..', 'a\\b']) {
+      const p = modelPaths('/ud', evil);
+      expect(p.model.startsWith(path.join(dir, DEFAULT_MODEL.id))).toBe(true);
+    }
   });
 
   it('detects installation', () => {

@@ -556,8 +556,8 @@ function applyOps(content, ops) {
   return out;
 }
 
-// Apply one validated edit. Does not re-validate; callers pass the result of
-// validateEdits so preview and apply agree on the match.
+// Apply one edit against the live file, re-resolving the SEARCH block against
+// fresh on-disk content. `validateEdits` offsets are for preview only.
 function applyOne(e, workspaces = []) {
   if (e.error || !e.absPath) {
     return { file: e.file, ok: false, error: e.error || 'Invalid edit', action: e.action };
@@ -578,17 +578,32 @@ function applyOne(e, workspaces = []) {
       return { file: e.file, absPath: e.absPath, ok: true, action: 'delete-file', bakPath };
     }
 
-    const content = fs.readFileSync(e.absPath, 'utf8');
+    // Re-read the live file. A batch may contain several edits to the same
+    // file, and the offsets stored at validation time refer to the content as
+    // it was *then* — splicing them into mutated content would corrupt the
+    // file — so re-resolve against what is on disk now and fail this block
+    // outright (never splice) if the SEARCH no longer resolves exactly.
+    const content = normalizeEol(fs.readFileSync(e.absPath, 'utf8'));
+    const resolved = resolveMatches(content, e);
+    if (resolved.error || !resolved.ops || resolved.ops.length === 0) {
+      return {
+        file: e.file,
+        absPath: e.absPath,
+        ok: false,
+        error: resolved.error || 'SEARCH block not found in target file',
+        action: e.action,
+      };
+    }
     const bakPath = writeBackup(e.absPath, content, stamp, ++backupSeq, workspaces);
 
-    const updated = applyOps(content, e.ops);
+    const updated = applyOps(content, resolved.ops);
     fs.writeFileSync(e.absPath, updated, 'utf8');
     return {
       file: e.file,
       absPath: e.absPath,
       ok: true,
       action: e.action,
-      tier: e.tier || (e.ops[0] && e.ops[0].tier),
+      tier: resolved.tier,
       bakPath,
     };
   } catch (err) {
@@ -632,9 +647,9 @@ function applyContentOverride(e, content, workspaces = []) {
 }
 
 // Apply a validated batch. Blocks are independent: the failure of one does not
-// abort the rest. Same-file blocks are applied in order against the live file,
-// so a block whose SEARCH was already consumed by an earlier block fails on its
-// own rather than corrupting the file.
+// abort the rest. Each block re-resolves its SEARCH against the live file (see
+// applyOne), so a same-file block whose SEARCH was consumed or displaced by an
+// earlier block fails cleanly instead of splicing at stale offsets.
 function applyEdits(validatedEdits, workspaces = []) {
   return validatedEdits.map((e) => applyOne(e, workspaces));
 }
