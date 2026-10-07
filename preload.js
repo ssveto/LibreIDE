@@ -161,6 +161,10 @@ autofillActive: () => ipcRenderer.invoke('autofill-active'),
     return () => ipcRenderer.removeListener('chat-response-detected', h);
   },
 
+  // Home auto-submit (opt-in)
+  getAutoSubmit: () => ipcRenderer.invoke('get-auto-submit'),
+  setAutoSubmit: (on) => ipcRenderer.invoke('set-auto-submit', on),
+
   // Semantic search
   getSemanticEnabled: () => ipcRenderer.invoke('get-semantic-enabled'),
   setSemanticEnabled: (on) => ipcRenderer.invoke('set-semantic-enabled', on),

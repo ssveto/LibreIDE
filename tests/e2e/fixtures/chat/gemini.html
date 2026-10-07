@@ -6,13 +6,50 @@
   <style>body{font-family:sans-serif;background:#111;color:#eee}</style>
 </head>
 <body>
-  <rich-textarea style="display:block;width:400px;height:80px;border:1px solid #555">
-    <div id="composer" contenteditable="true" role="textbox" style="min-height:60px"> </div>
-  </rich-textarea>
+  <rich-textarea id="host" style="display:block;width:400px;height:80px;border:1px solid #555"></rich-textarea>
   <button data-test-id="hidden-local-file-upload-button" style="width:64px;height:32px">Upload</button>
   <input type="file" multiple />
+  <div id="messages"></div>
   <script>
+    // Real Gemini keeps its editable inside the <rich-textarea> shadow root, so
+    // this fixture does too — a regression guard for shadow-DOM composer
+    // discovery (a plain document.querySelectorAll cannot see it).
     window.__attached = [];
+    var host = document.getElementById('host');
+    var root = host.attachShadow({ mode: 'open' });
+    var composer = document.createElement('div');
+    composer.id = 'composer';
+    composer.setAttribute('contenteditable', 'true');
+    composer.setAttribute('role', 'textbox');
+    composer.style.minHeight = '60px';
+    composer.textContent = ' ';
+    root.appendChild(composer);
+
+    // Send on Enter (without Shift): move the text to the messages log and clear
+    // the composer, which is how auto-submit is verified.
+    composer.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || e.shiftKey) return;
+      var text = (composer.innerText || composer.textContent || '').trim();
+      if (!text) return;
+      e.preventDefault();
+      var msg = document.createElement('div');
+      msg.className = 'user-msg';
+      msg.textContent = text;
+      document.getElementById('messages').appendChild(msg);
+      composer.textContent = '';
+    });
+
+    // Read-only surfaces for E2E assertions.
+    window.__geminiText = function () {
+      return composer.innerText || composer.textContent || '';
+    };
+    window.__geminiSent = function () {
+      return Array.prototype.map.call(
+        document.querySelectorAll('#messages .user-msg'),
+        function (m) { return m.textContent; }
+      );
+    };
+
     var inputs = document.querySelectorAll('input[type="file"]');
     Array.prototype.forEach.call(inputs, function (input) {
       input.addEventListener('change', function () {

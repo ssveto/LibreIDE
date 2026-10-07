@@ -1,11 +1,13 @@
 const { test, expect } = require('@playwright/test');
-const fs = require('node:fs');
-const path = require('node:path');
 const { launchApp } = require('./helpers/app.cjs');
 
 // The shell toolbar is a browser-style tab strip: Home + a service dropdown +
 // a "new tab" button, then the open tabs (newest leftmost). A single Home tab
 // opens on launch; chat tabs are opened on demand and own their own views.
+//
+// Home is a thin launcher: prompt + model + "Add context" (which opens the
+// toolbar pack) + recents. The full context pack lives only in the toolbar
+// overlay and is covered by context-pack.spec.js.
 
 test.describe('tab strip', () => {
   let ctx = null;
@@ -106,16 +108,14 @@ test.describe('tab strip', () => {
     await ctx.openService('glm');
     await expect(ctx.window.locator('#serviceSelect')).toHaveValue('glm');
   });
+});
 
-  test('the context pack stacks: search, then list, then prompt', async () => {
-    ctx = await launchApp({ service: false });
-    const q = await ctx.window.locator('#homePackQuery').boundingBox();
-    const list = await ctx.window.locator('#homePackCandidates').boundingBox();
-    const prompt = await ctx.window.locator('#homePrompt').boundingBox();
-    // The list sits below the search field…
-    expect(list.y).toBeGreaterThan(q.y + q.height - 1);
-    // …and the prompt below the list.
-    expect(prompt.y).toBeGreaterThan(list.y + list.height - 1);
+test.describe('Home launcher', () => {
+  let ctx = null;
+
+  test.afterEach(async () => {
+    if (ctx) await ctx.close();
+    ctx = null;
   });
 
   test('the Home page fits the viewport without scrolling', async () => {
@@ -127,88 +127,7 @@ test.describe('tab strip', () => {
     expect(overflow).toBeLessThanOrEqual(1);
   });
 
-  test('pressing Enter in the pack query runs the search', async () => {
-    ctx = await launchApp({ service: false });
-    await ctx.setOpenDialog([ctx.workspace]);
-    await ctx.window.evaluate(() => window.api.addWorkspace());
-    await ctx.waitForIndex(3);
-    await ctx.window.fill('#homePackQuery', 'needle');
-    await ctx.window.press('#homePackQuery', 'Enter');
-    await expect(
-      ctx.window.locator('#homePackCandidates .pack-candidate').first()
-    ).toBeVisible({ timeout: 15000 });
-  });
-
-  test('changing the model preserves the prompt and context', async () => {
-    ctx = await launchApp({ service: false });
-    await ctx.setOpenDialog([ctx.workspace]);
-    await ctx.window.evaluate(() => window.api.addWorkspace());
-    await ctx.waitForIndex(3);
-    await ctx.window.fill('#homePrompt', 'keep me around');
-    await ctx.window.fill('#homePackQuery', 'needle');
-    await ctx.window.click('#homePackSearchBtn');
-    await expect(
-      ctx.window.locator('#homePackCandidates .pack-candidate').first()
-    ).toBeVisible({ timeout: 15000 });
-    // Home groups matches under a file node and labels each child with its kind.
-    await expect(ctx.window.locator('#homePackCandidates .pack-file').first()).toBeVisible();
-    await expect(ctx.window.locator('#homePackCandidates .pack-kind').first()).toBeVisible();
-    // Each file row can open it in the code editor.
-    await expect(ctx.window.locator('#homePackCandidates .pack-file .pack-open').first()).toBeVisible();
-    const before = await ctx.window.locator('#homePackPreview').textContent();
-
-    await ctx.window.selectOption('#homeModel', 'claude');
-    await expect(ctx.window.locator('#homePrompt')).toHaveValue('keep me around');
-    expect(await ctx.window.locator('#homePackPreview').textContent()).toBe(before);
-
-    await ctx.window.selectOption('#homeModel', 'auto');
-    await expect(ctx.window.locator('#homePrompt')).toHaveValue('keep me around');
-  });
-
-  test('the Home Context pane renders a collapsible, highlighted list', async () => {
-    ctx = await launchApp({ service: false });
-    await ctx.setOpenDialog([ctx.workspace]);
-    await ctx.window.evaluate(() => window.api.addWorkspace());
-    await ctx.waitForIndex(3);
-    await ctx.window.fill('#homePackQuery', 'needle');
-    await ctx.window.click('#homePackSearchBtn');
-
-    const sections = ctx.window.locator('#homePackCandidates .pack-file-sec');
-    await expect(sections.first()).toBeVisible({ timeout: 15000 });
-    await expect(sections.first()).toHaveClass(/open/);
-    await expect(sections.first().locator('.snippet-line').first()).toBeVisible();
-
-    // Even with a populated context list, the page itself must not scroll.
-    const overflow = await ctx.window.evaluate(() => {
-      const p = document.getElementById('homePage');
-      return p.scrollHeight - p.clientHeight;
-    });
-    expect(overflow).toBeLessThanOrEqual(1);
-
-    // Raw mode shows the exact payload and hides the list.
-    await ctx.window.click('#homePackPreviewModes [data-mode="raw"]');
-    await expect(ctx.window.locator('#homePackPreview')).toBeVisible();
-    await expect(ctx.window.locator('#homePackPreview')).toContainText('## Context for:');
-    await expect(ctx.window.locator('#homePackCandidates')).toBeHidden();
-  });
-
-  test('the Home budget control persists and re-runs the search', async () => {
-    ctx = await launchApp({ service: false });
-    await ctx.setOpenDialog([ctx.workspace]);
-    await ctx.window.evaluate(() => window.api.addWorkspace());
-    await ctx.waitForIndex(3);
-    await ctx.window.fill('#homePackQuery', 'needle');
-    await ctx.window.click('#homePackSearchBtn');
-    await expect(ctx.window.locator('#homePackCandidates .pack-file-sec').first())
-      .toBeVisible({ timeout: 15000 });
-
-    await ctx.window.click('#homePage .pack-preset[data-bytes="16384"]');
-    await expect.poll(() => ctx.readSettings().contextPackBudget).toBe(16384);
-    await expect(ctx.window.locator('#homeBudgetValue')).toHaveText('16 KB');
-    await expect(ctx.window.locator('#homePackSummary')).toContainText('of');
-  });
-
-  test('the Home prompt dropdown lists shipped presets and applies one', async () => {
+  test('the prompt dropdown lists shipped presets and applies one', async () => {
     ctx = await launchApp({ service: false });
     const select = ctx.window.locator('#homePromptSelect');
     await expect(select.locator('optgroup[label="General"]')).toHaveCount(1);
@@ -230,11 +149,52 @@ test.describe('tab strip', () => {
     expect(colors.background).toBe('rgb(44, 44, 46)');
   });
 
+  test('changing the model preserves the prompt', async () => {
+    ctx = await launchApp({ service: false });
+    await ctx.window.fill('#homePrompt', 'keep me around');
+    await ctx.window.selectOption('#homeModel', 'claude');
+    await expect(ctx.window.locator('#homePrompt')).toHaveValue('keep me around');
+    await ctx.window.selectOption('#homeModel', 'auto');
+    await expect(ctx.window.locator('#homePrompt')).toHaveValue('keep me around');
+  });
+
+  test('the Add context button opens the toolbar context pack', async () => {
+    ctx = await launchApp({ service: false });
+    await ctx.window.click('#homeContextBtn');
+    await expect(ctx.window.locator('#packOverlay')).toBeVisible();
+  });
+
+  test('the Auto-send toggle persists', async () => {
+    ctx = await launchApp({ service: false });
+    await expect(ctx.window.locator('#homeAutoSubmit')).not.toBeChecked();
+    await ctx.window.check('#homeAutoSubmit');
+    await expect.poll(() => ctx.readSettings().autoSubmit).toBe(true);
+  });
+
+  test('defaults to the last used service', async () => {
+    ctx = await launchApp({ service: false });
+    // Fresh install bootstraps to a login-free service so the first send works.
+    await expect(ctx.window.locator('#homeModel')).toHaveValue('qwen');
+    // Opening a chat records it as the last used service; Home follows it back.
+    await ctx.openService('claude');
+    await ctx.window.click('#homeBtn');
+    await expect(ctx.window.locator('#homeModel')).toHaveValue('claude');
+  });
+
+  test('lists recent conversations', async () => {
+    ctx = await launchApp({ service: false });
+    await ctx.recordNavigation('deepseek', 'https://chat.deepseek.com/a/chat/s/aaaaaa');
+    await expect(ctx.window.locator('#homeRecents')).toBeVisible();
+    await expect(ctx.window.locator('#homeRecentsList .home-recent-item')).toHaveCount(1);
+    await expect(ctx.window.locator('#homeRecentsList')).toContainText('DeepSeek');
+  });
+
   test('submitting from Home routes, opens a chat tab and injects the prompt', async () => {
     ctx = await launchApp({ service: false });
     await expect(ctx.window.locator('#homePage')).toBeVisible();
     await ctx.window.fill('#homePrompt', 'refactor this function');
     // Auto routing picks DeepSeek for a coding prompt.
+    await ctx.window.selectOption('#homeModel', 'auto');
     await expect(ctx.window.locator('#homeRouteReason')).toContainText('DeepSeek');
     await ctx.window.click('#homeSubmitBtn');
 
@@ -278,23 +238,23 @@ test.describe('tab strip', () => {
       .toContain('hello mistral');
   });
 
-  test('the Home Semantic checkbox enables and indexes semantic search', async () => {
+  test('inserts into a shadow-DOM composer and auto-submits (Gemini)', async () => {
     ctx = await launchApp({ service: false });
-    await ctx.setOpenDialog([ctx.workspace]);
-    await ctx.window.evaluate(() => window.api.addWorkspace());
-    await ctx.waitForIndex(3);
+    await ctx.window.check('#homeAutoSubmit');
+    await ctx.window.selectOption('#homeModel', 'gemini');
+    await ctx.window.fill('#homePrompt', 'shadow hello');
+    await ctx.window.click('#homeSubmitBtn');
 
-    // Present a (fake) installed model so enabling never attempts a download.
-    // The stub embedder handles indexing, keeping the test fully offline.
-    const modelDir = path.join(ctx.userData, 'models', 'bge-small-en-v1.5-int8');
-    fs.mkdirSync(modelDir, { recursive: true });
-    fs.writeFileSync(path.join(modelDir, 'model.onnx'), 'fake');
+    await expect.poll(async () => (await ctx.state()).activeService).toBe('gemini');
 
-    await expect(ctx.window.locator('#homePackSemantic')).not.toBeChecked();
-    await ctx.window.check('#homePackSemantic');
+    // The prompt reached the composer inside <rich-textarea>'s shadow root
+    // (a plain document.querySelectorAll cannot see it)…
+    await expect.poll(async () => ctx.evalChat('gemini', 'window.__geminiText()'))
+      .toContain('shadow hello');
 
-    await expect.poll(() => ctx.readSettings().semanticEnabled).toBe(true);
-    await expect(ctx.window.locator('#homeStatus')).toContainText(/ready/i, { timeout: 20000 });
-    await expect(ctx.window.locator('#homePackSemantic')).toBeChecked();
+    // …and auto-submit fired: the fixture moved the text to the sent log.
+    await expect.poll(async () =>
+      ctx.evalChat('gemini', 'JSON.stringify(window.__geminiSent())')
+    ).toContain('shadow hello');
   });
 });

@@ -2407,6 +2407,368 @@ body {
   margin-top: 6px;
 }
 
+/* ---------- Context pack: two-pane workspace ---------- */
+
+.pack-workspace .edit-card {
+  gap: 8px;
+}
+
+.pack-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.pack-controls .pack-expand {
+  margin: 0;
+}
+
+/* Tick boxes left, Rendered/Raw in the middle, token budget right. */
+.pack-controls #packPreviewModes {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.pack-controls .pack-budget {
+  margin-left: auto;
+}
+
+.pack-query-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pack-query-row .pack-query {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.pack-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  min-height: 16px;
+}
+
+.pack-meta-row .pack-meter {
+  flex: 0 0 140px;
+  margin: 0;
+}
+
+.pack-budget-used {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: #a1a1a6;
+}
+
+.pack-meta-row .pack-summary {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pack-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--pack-tree-w, 360px) 6px minmax(0, 1fr);
+  background: #1c1c1e;
+  border: 1px solid #3a3a3c;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.pack-main.hidden {
+  display: none;
+}
+
+.pack-split {
+  background: #2c2c2e;
+  cursor: col-resize;
+  transition: background 0.1s ease;
+}
+
+.pack-split:hover,
+.pack-split.on {
+  background: #0a84ff;
+}
+
+/* The left tree is metadata only; source lives in the right panes. */
+.pack-tree {
+  height: 100%;
+  padding: 6px;
+  gap: 2px;
+  border-right: 1px solid #2c2c2e;
+}
+
+.pack-right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pack-rhead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border-bottom: 1px solid #2c2c2e;
+  flex-shrink: 0;
+}
+
+.pack-tabs {
+  display: inline-flex;
+  gap: 2px;
+  background: #171719;
+  border: 1px solid #3a3a3c;
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.pack-tab {
+  background: none;
+  border: none;
+  padding: 4px 12px;
+  border-radius: 5px;
+  color: #a1a1a6;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pack-tab:hover {
+  background: #232325;
+  color: #f2f2f7;
+}
+
+.pack-tab.active {
+  background: #0a84ff;
+  color: #fff;
+}
+
+.pack-tab-badge {
+  margin-left: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.pack-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+}
+
+/* Candidate tree: focused / keyboard-highlighted row. */
+.pack-candidate.focused > .pack-candidate-row {
+  background: rgba(10, 132, 255, 0.16);
+  box-shadow: inset 2px 0 0 #0a84ff;
+}
+
+.pack-candidate.focused > .pack-candidate-row label {
+  color: #f2f2f7;
+}
+
+/* ---------- Evaluate viewer ---------- */
+.pack-eval-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.pack-eval-file {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f2f2f7;
+}
+
+.pack-eval-sym {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #5e9eff;
+}
+
+.pack-why {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #d1d1d6;
+  background: #171719;
+  border-left: 2px solid #ff9f0a;
+  border-radius: 4px;
+  padding: 6px 10px;
+}
+
+.pack-why-key {
+  flex: none;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  font-weight: 700;
+  color: #ff9f0a;
+}
+
+.pack-eval-ctl {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #a1a1a6;
+}
+
+.pack-eval-ctl .opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pack-eval-range {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: #8e8e93;
+}
+
+.pack-eval-code {
+  background: #151517;
+  border: 1px solid #2c2c2e;
+  border-radius: 6px;
+  padding: 6px 0;
+  overflow-x: auto;
+}
+
+.pack-eval-line {
+  display: block;
+  white-space: pre;
+  padding-right: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #636366;
+}
+
+.pack-eval-line .ln {
+  display: inline-block;
+  width: 48px;
+  margin-right: 12px;
+  text-align: right;
+  color: #4a4a4e;
+  user-select: none;
+}
+
+.pack-eval-line.hit {
+  color: #e5e5ea;
+  background: rgba(10, 132, 255, 0.1);
+  box-shadow: inset 2px 0 0 #0a84ff;
+}
+
+.pack-eval-line.hit .ln {
+  color: #8e8e93;
+}
+
+.pack-empty {
+  color: #8e8e93;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 8px 2px;
+}
+
+/* ---------- Pack (chosen) pane ---------- */
+.pack-overlap {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #ff9f0a;
+  background: rgba(255, 159, 10, 0.08);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.pack-overlap-key {
+  flex: none;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  font-weight: 700;
+}
+
+.pack-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.pack-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #232325;
+  border: 1px solid #3a3a3c;
+  border-radius: 14px;
+  padding: 2px 4px 2px 10px;
+  font-size: 11px;
+  color: #d1d1d6;
+  cursor: pointer;
+}
+
+.pack-chip:hover {
+  background: #2a2a2c;
+}
+
+.pack-chip .m {
+  color: #8e8e93;
+}
+
+.pack-chip-rm {
+  background: none;
+  border: none;
+  color: #8e8e93;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 5px;
+}
+
+.pack-chip-rm:hover {
+  color: #ff453a;
+}
+
+/* ---------- Footer ---------- */
+.pack-footer {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  margin-top: 8px;
+}
+
+.pack-preview.raw {
+  flex: 1;
+  min-height: 0;
+}
+
 /* Saved-prompt dropdown rows shared by the Edit and Context Pack cards. */
 .prompt-library {
   display: flex;
@@ -2492,15 +2854,16 @@ body {
 }
 
 .home-inner {
-  /* Wide enough that the context pack can out-span the prompt by ~20%. */
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  max-width: 1200px;
+  max-width: 1000px;
   margin: 0 auto;
   padding: 24px 24px 20px;
   display: flex;
   flex-direction: column;
+  /* Center the launcher vertically; the content is short by design. */
+  justify-content: center;
   gap: 12px;
 }
 
@@ -2519,47 +2882,31 @@ body {
   text-align: center;
 }
 
-.home-pack {
+/* Recent conversations — resume from Home instead of an empty box. */
+.home-recents {
+  width: 100%;
+  max-width: 1000px;
+  align-self: center;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-height: 0;
   border: 1px solid #2c2c2e;
   border-radius: 10px;
   background: #232325;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  /* Absorbs the leftover viewport height so the page never scrolls. */
-  flex: 1 1 auto;
-  min-height: 0;
+  padding: 10px 12px;
 }
 
-.home-pack-head {
+.home-recents-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.home-pack-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #e8e8e8;
-}
-
-/* Single full-width context list for the Home composer. */
-.home-pack-list-head {
-  display: flex;
-  align-items: center;
   gap: 10px;
 }
 
-.home-pack-list-head .pack-summary {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin-bottom: 0;
-}
-
-.home-pack-col-title {
+.home-recents-title {
   font-size: 11px;
   font-weight: 600;
   color: #a1a1a6;
@@ -2567,49 +2914,55 @@ body {
   letter-spacing: 0.4px;
 }
 
-.home-pack-row {
+.home-recents-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 168px;
 }
 
-.home-pack-row .pack-query {
-  flex: 1 1 auto;
-  margin-bottom: 0;
+.home-recent-item {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: #e8e8e8;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Inline budget control in the Home options row (costs no extra row height).
-   `margin-left:auto` pushes it to the far right, away from the tick boxes. */
-.home-budget {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
+.home-recent-item:hover {
+  background: #2c2c2e;
 }
 
-.home-budget .pack-slider {
-  flex: 0 0 auto;
-  width: 96px;
-  min-width: 0;
+.home-recent-service {
+  color: #a1a1a6;
+  margin-right: 8px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
 }
 
-.home-budget .pack-budget-value {
-  min-width: 44px;
-}
-
-.home-pack-meter {
-  margin: 0;
-}
-
-.home-pack-candidates {
-  /* Fills whatever height the pack has left; scrolls internally. */
-  flex: 1 1 auto;
-  min-height: 110px;
-}
-
-.home-pack-preview {
-  flex: 1 1 auto;
-  min-height: 110px;
-  margin: 0;
+.link-btn {
+  background: none;
+  border: 0;
+  color: #5e9eff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
 }
 
 .home-prompt-wrap {
@@ -2654,11 +3007,17 @@ body {
 .home-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   width: 100%;
   max-width: 1000px;
   align-self: center;
   box-sizing: border-box;
+}
+
+.home-autosubmit {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .home-control-label {
@@ -2718,5 +3077,9 @@ body {
   .home-prompt {
     min-height: 64px;
     max-height: 120px;
+  }
+
+  .home-recents-list {
+    max-height: 96px;
   }
 }

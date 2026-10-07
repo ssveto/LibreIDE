@@ -244,7 +244,7 @@
     </div>
   </div>
 
-  <!-- Context pack composer (single-card modal: selection + preview in one) -->
+  <!-- Context pack composer (two-pane: candidate tree + Evaluate/Pack) -->
   <div id="packOverlay" class="hidden">
     <div id="packWorkspace" class="edit-workspace pack-workspace">
       <div class="edit-card">
@@ -253,26 +253,55 @@
             <span class="pack-head-title">Build context</span>
             <span class="pack-head-sub">Search your indexed code, then include the declarations worth sending. Each search replaces the pack.</span>
           </div>
-          <div class="edit-card-header-right">
-            <div id="packPreviewModes" class="preview-modes" role="group" aria-label="Preview mode">
-              <button type="button" class="preview-mode-btn active" data-mode="rendered">Rendered</button>
-              <button type="button" class="preview-mode-btn" data-mode="raw">Raw</button>
+        </div>
+
+        <div class="pack-controls">
+          <div class="pack-expand">
+            <label class="opt"><input type="checkbox" id="packExpandRefs" checked /> References</label>
+            <label class="opt"><input type="checkbox" id="packExpandImports" checked /> Imports</label>
+            <label class="opt" title="Also search by meaning using a local embedding index"><input type="checkbox" id="packSemantic" /> Semantic</label>
+            <label class="opt" title="Clean up and add guardrails to your instruction before sending"><input type="checkbox" id="packRefine" checked /> Refine</label>
+          </div>
+          <div id="packPreviewModes" class="preview-modes" role="group" aria-label="Preview mode">
+            <button type="button" class="preview-mode-btn active" data-mode="rendered">Rendered</button>
+            <button type="button" class="preview-mode-btn" data-mode="raw">Raw</button>
+          </div>
+          <div class="pack-budget">
+            <span class="pack-budget-label">Budget</span>
+            <div class="pack-presets">
+              <button type="button" class="pack-preset" data-tokens="4000">4k</button>
+              <button type="button" class="pack-preset" data-tokens="8000">8k</button>
+              <button type="button" class="pack-preset" data-tokens="16000">16k</button>
+              <button type="button" class="pack-preset" data-tokens="32000">32k</button>
             </div>
-            <span id="packPreviewMeta" class="search-engine"></span>
-            <div class="pack-header-actions">
-              <button id="packClearBtn" class="ghost-btn small">Clear</button>
-              <button id="packBuildBtn" class="primary-btn small">Search</button>
-            </div>
+            <input id="packBudgetSlider" class="pack-slider" type="range"
+                   min="1000" max="150000" step="1000" value="8000" />
+            <span id="packBudgetValue" class="pack-budget-value">8000t</span>
           </div>
         </div>
-        <input
-          id="packQuery"
-          class="pack-query"
-          type="text"
-          placeholder="Search code (e.g. function name)…"
-          spellcheck="false"
-          autocomplete="off"
-        />
+
+        <div class="pack-query-row">
+          <input
+            id="packQuery"
+            class="pack-query"
+            type="text"
+            placeholder="Search code (e.g. function name)…"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button id="packClearBtn" class="ghost-btn small" type="button">Clear</button>
+          <button id="packBuildBtn" class="primary-btn small" type="button">Search</button>
+        </div>
+
+        <div class="pack-meta-row">
+          <div class="pack-meter" role="progressbar" aria-label="Token budget">
+            <div id="packMeterFill" class="pack-meter-fill"></div>
+          </div>
+          <span id="packBudgetUsed" class="pack-budget-used">0 / 0t</span>
+          <span id="packPreviewMeta" class="search-engine"></span>
+          <span id="packSummary" class="pack-summary"></span>
+        </div>
+
         <div id="semanticBanner" class="semantic-banner hidden" role="status">
           <div class="semantic-banner-body">
             <span class="semantic-banner-icon" aria-hidden="true">✦</span>
@@ -290,55 +319,53 @@
             <button id="semanticCancelBtn" class="ghost-btn small hidden" type="button">Cancel</button>
           </div>
         </div>
-        <div class="pack-expand">
-          <label class="opt"><input type="checkbox" id="packExpandRefs" checked /> References</label>
-          <label class="opt"><input type="checkbox" id="packExpandImports" checked /> Imports</label>
-          <label class="opt" title="Also search by meaning using a local embedding index"><input type="checkbox" id="packSemantic" /> Semantic</label>
-          <label class="opt" title="Clean up and add guardrails to your instruction before sending"><input type="checkbox" id="packRefine" checked /> Refine</label>
-        </div>
-        <div class="pack-budget">
-          <span class="pack-budget-label">Budget</span>
-          <div class="pack-presets">
-            <button type="button" class="pack-preset" data-bytes="16384">16K</button>
-            <button type="button" class="pack-preset" data-bytes="32768">32K</button>
-            <button type="button" class="pack-preset" data-bytes="65536">64K</button>
+
+        <div id="packMain" class="pack-main">
+          <ul id="packCandidates" class="pack-candidates pack-tree" role="tree" aria-label="Search results"></ul>
+          <div id="packSplit" class="pack-split" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize candidate tree"></div>
+          <div class="pack-right">
+            <div class="pack-rhead">
+              <div class="pack-tabs" role="tablist">
+                <button class="pack-tab active" type="button" data-view="evaluate" role="tab" aria-selected="true">Evaluate</button>
+                <button class="pack-tab" type="button" data-view="pack" role="tab" aria-selected="false">Pack<span class="pack-tab-badge" id="packTabBadge">0 · 0t</span></button>
+              </div>
+            </div>
+            <div id="packBody" class="pack-body"></div>
           </div>
-          <input id="packBudgetSlider" class="pack-slider" type="range"
-                 min="4" max="512" step="4" value="32" />
-          <span id="packBudgetValue" class="pack-budget-value">32 KB</span>
         </div>
-        <div class="pack-meter"><div id="packMeterFill" class="pack-meter-fill"></div></div>
-        <div id="packSummary" class="pack-summary"></div>
-        <ul id="packCandidates" class="pack-candidates pack-list"></ul>
+
         <pre id="packPreview" class="pack-preview raw hidden" aria-label="Context pack preview"></pre>
-        <div class="prompt-library">
-          <select id="packPromptSelect" class="prompt-select" aria-label="Saved context-pack prompts">
-            <option value="">Saved prompts…</option>
-          </select>
-          <button id="packPromptUpdateBtn" class="ghost-btn small" type="button">Update</button>
-          <button id="packPromptSaveAsBtn" class="ghost-btn small" type="button">Save as…</button>
-          <button id="packPromptRenameBtn" class="ghost-btn small" type="button">Rename</button>
-          <button id="packPromptDeleteBtn" class="ghost-btn small" type="button">Delete</button>
-        </div>
-        <div id="packPromptNameRow" class="prompt-name-row hidden">
-          <input id="packPromptName" class="prompt-name-input" type="text"
-                 placeholder="Prompt name" spellcheck="false" autocomplete="off" />
-          <button id="packPromptNameSaveBtn" class="primary-btn small" type="button">Save</button>
-          <button id="packPromptNameCancelBtn" class="ghost-btn small" type="button">Cancel</button>
-        </div>
-        <div id="packPromptHint" class="prompt-hint hidden"></div>
-        <textarea
-          id="packPrompt"
-          class="edit-textarea pack-prompt"
-          spellcheck="false"
-          placeholder="Instruction / question (optional)…"
-        ></textarea>
-        <div id="packStatus" class="edit-result-status"></div>
-        <div class="edit-card-actions">
-          <button id="packCopyBtn" class="ghost-btn">Copy</button>
-          <button id="packEditBtn" class="ghost-btn" title="Send whole tagged files to Edit">Send to Edit →</button>
-          <button id="packSnippetsBtn" class="ghost-btn" title="Send only the packed declarations to Edit">Send snippets →</button>
-          <button id="packInsertBtn" class="primary-btn">Insert into chat →</button>
+
+        <div class="pack-footer">
+          <div class="prompt-library">
+            <select id="packPromptSelect" class="prompt-select" aria-label="Saved context-pack prompts">
+              <option value="">Saved prompts…</option>
+            </select>
+            <button id="packPromptUpdateBtn" class="ghost-btn small" type="button">Update</button>
+            <button id="packPromptSaveAsBtn" class="ghost-btn small" type="button">Save as…</button>
+            <button id="packPromptRenameBtn" class="ghost-btn small" type="button">Rename</button>
+            <button id="packPromptDeleteBtn" class="ghost-btn small" type="button">Delete</button>
+          </div>
+          <div id="packPromptNameRow" class="prompt-name-row hidden">
+            <input id="packPromptName" class="prompt-name-input" type="text"
+                   placeholder="Prompt name" spellcheck="false" autocomplete="off" />
+            <button id="packPromptNameSaveBtn" class="primary-btn small" type="button">Save</button>
+            <button id="packPromptNameCancelBtn" class="ghost-btn small" type="button">Cancel</button>
+          </div>
+          <div id="packPromptHint" class="prompt-hint hidden"></div>
+          <textarea
+            id="packPrompt"
+            class="edit-textarea pack-prompt"
+            spellcheck="false"
+            placeholder="Instruction / question (optional)…"
+          ></textarea>
+          <div id="packStatus" class="edit-result-status"></div>
+          <div class="edit-card-actions">
+            <button id="packCopyBtn" class="ghost-btn">Copy</button>
+            <button id="packEditBtn" class="ghost-btn" title="Send whole tagged files to Edit">Send to Edit →</button>
+            <button id="packSnippetsBtn" class="ghost-btn" title="Send only the packed declarations to Edit">Send snippets →</button>
+            <button id="packInsertBtn" class="primary-btn">Insert into chat →</button>
+          </div>
         </div>
       </div>
 
@@ -346,49 +373,21 @@
     </div>
   </div>
 
-  <!-- Home / new-tab composer -->
+  <!-- Home / universal landing page (launcher) -->
   <div id="homePage" class="home-page hidden">
     <div class="home-inner">
       <h1 class="home-title">LibreIDE</h1>
       <p class="home-subtitle">
-        Add context, write a prompt, then pick a model or let LibreIDE route it for you.
+        Ask anything, then pick a model or let LibreIDE route it for you.
+        Add local files as context from the Context pack in the toolbar.
       </p>
 
-      <section class="home-pack">
-        <div class="home-pack-row">
-          <input id="homePackQuery" class="pack-query" type="text"
-                 placeholder="Search code to include as context (optional)…"
-                 spellcheck="false" autocomplete="off" />
-          <button id="homePackSearchBtn" class="ghost-btn small" type="button">Search</button>
+      <section id="homeRecents" class="home-recents hidden">
+        <div class="home-recents-head">
+          <span class="home-recents-title">Recent conversations</span>
+          <button id="homeRecentsToggle" class="link-btn" type="button">Hide</button>
         </div>
-        <div class="pack-expand">
-          <label class="opt"><input type="checkbox" id="homePackRefs" checked /> References</label>
-          <label class="opt"><input type="checkbox" id="homePackImports" checked /> Imports</label>
-          <label class="opt" title="Also search by meaning using the local embedding index"><input type="checkbox" id="homePackSemantic" /> Semantic</label>
-          <label class="opt" title="Clean up and add guardrails to the prompt before sending"><input type="checkbox" id="homePackRefine" checked /> Refine</label>
-          <span class="home-budget">
-            <span class="pack-budget-label">Budget</span>
-            <span class="pack-presets">
-              <button type="button" class="pack-preset" data-bytes="16384">16K</button>
-              <button type="button" class="pack-preset" data-bytes="32768">32K</button>
-              <button type="button" class="pack-preset" data-bytes="65536">64K</button>
-            </span>
-            <input id="homeBudgetSlider" class="pack-slider" type="range"
-                   min="4" max="512" step="4" value="32" />
-            <span id="homeBudgetValue" class="pack-budget-value">32 KB</span>
-          </span>
-        </div>
-        <div class="home-pack-list-head">
-          <span class="home-pack-col-title">Context</span>
-          <span id="homePackSummary" class="pack-summary"></span>
-          <div id="homePackPreviewModes" class="preview-modes" role="group" aria-label="Context preview mode">
-            <button type="button" class="preview-mode-btn active" data-mode="rendered">Rendered</button>
-            <button type="button" class="preview-mode-btn" data-mode="raw">Raw</button>
-          </div>
-        </div>
-        <div class="pack-meter home-pack-meter"><div id="homeMeterFill" class="pack-meter-fill"></div></div>
-        <ul id="homePackCandidates" class="pack-candidates home-pack-candidates"></ul>
-        <pre id="homePackPreview" class="pack-preview home-pack-preview raw hidden" aria-label="Context preview"></pre>
+        <ul id="homeRecentsList" class="home-recents-list"></ul>
       </section>
 
       <div class="home-prompt-wrap">
@@ -402,8 +401,14 @@
         <label class="home-control-label" for="homeModel">Model</label>
         <select id="homeModel" class="toolbar-select home-model" aria-label="Model"></select>
         <span id="homeRouteReason" class="home-route-reason"></span>
-        <span id="homeStatus" class="home-status"></span>
+        <button id="homeContextBtn" class="ghost-btn small" type="button"
+                title="Open the Context pack to add local file context">+ Context</button>
+        <label class="opt home-autosubmit"
+               title="Also send the prompt automatically after the chat opens">
+          <input type="checkbox" id="homeAutoSubmit" /> Auto-send
+        </label>
         <select id="homePromptSelect" class="prompt-select home-prompt-select" aria-label="Prompt presets"></select>
+        <span id="homeStatus" class="home-status"></span>
       </div>
     </div>
   </div>

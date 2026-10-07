@@ -19,6 +19,8 @@ export const state = {
   switches: [],
   dialogCalls: [],
   windows: [],
+  // Synthetic key/mouse events sent to a chat view (e.g. auto-submit).
+  inputEvents: [],
   quitCalled: false,
   app: null,
 };
@@ -39,6 +41,7 @@ export function reset(overrides = {}) {
   state.switches = [];
   state.dialogCalls = [];
   state.windows = [];
+  state.inputEvents = [];
   state.quitCalled = false;
 }
 
@@ -55,6 +58,7 @@ function makeWebContents(url = 'file:///ui/index.html') {
   wc.sendInputEvent = (ev) => {
     wc._inputEvents = wc._inputEvents || [];
     wc._inputEvents.push(ev);
+    state.inputEvents.push({ url: wc._url, ...ev });
   };
   wc.send = (ch, ...args) => state.sentChannels.push({ ch, args });
   wc.executeJavaScript = async () => undefined;

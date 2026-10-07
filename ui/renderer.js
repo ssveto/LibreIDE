@@ -28,33 +28,21 @@
 
   // ---------- Home page refs ----------
   const homePage = document.getElementById('homePage');
-  const homePackQuery = document.getElementById('homePackQuery');
-  const homePackSearchBtn = document.getElementById('homePackSearchBtn');
-  const homePackSummary = document.getElementById('homePackSummary');
-  const homePackCandidates = document.getElementById('homePackCandidates');
-  const homePackPreview = document.getElementById('homePackPreview');
-  const homePackPreviewModes = document.getElementById('homePackPreviewModes');
-  const homePackRefs = document.getElementById('homePackRefs');
-  const homePackImports = document.getElementById('homePackImports');
-  const homePackSemantic = document.getElementById('homePackSemantic');
-  const homePackRefine = document.getElementById('homePackRefine');
-  const homeBudgetSlider = document.getElementById('homeBudgetSlider');
-  const homeBudgetValue = document.getElementById('homeBudgetValue');
-  const homeMeterFill = document.getElementById('homeMeterFill');
   const homePrompt = document.getElementById('homePrompt');
   const homeModel = document.getElementById('homeModel');
   const homeRouteReason = document.getElementById('homeRouteReason');
   const homePromptSelect = document.getElementById('homePromptSelect');
   const homeStatus = document.getElementById('homeStatus');
   const homeSubmitBtn = document.getElementById('homeSubmitBtn');
-  let homePackItemsById = new Map();
-  let homePackIncluded = new Set();
-  let homePackText = '';
-  let homePackViewMode = 'rendered';   // 'rendered' | 'raw'
-  // Staleness tokens: pack builds and preview formats are async; the latest
-  // invocation wins, and earlier in-flight results must not clobber new state.
-  let homePackSeq = 0;       // runHomePack (buildContextPack)
-  let homePackPreviewSeq = 0; // refreshHomePackText (formatContextPack)
+  const homeContextBtn = document.getElementById('homeContextBtn');
+  const homeAutoSubmit = document.getElementById('homeAutoSubmit');
+  const homeRecents = document.getElementById('homeRecents');
+  const homeRecentsList = document.getElementById('homeRecentsList');
+  const homeRecentsToggle = document.getElementById('homeRecentsToggle');
+  let homeRecentsCollapsed = false;
+  // Once the user picks a model on Home, stop auto-following the last-used
+  // service so their choice is not clobbered when they return from a chat tab.
+  let homeModelTouched = false;
 
   // ---------- Sources tree / indexed files state ----------
   const indexFileList = document.getElementById('indexFileList');
@@ -161,6 +149,11 @@
   const packMeterFill       = document.getElementById('packMeterFill');
   const packSummary         = document.getElementById('packSummary');
   const packCandidates      = document.getElementById('packCandidates');
+  const packMain            = document.getElementById('packMain');
+  const packSplit           = document.getElementById('packSplit');
+  const packBody            = document.getElementById('packBody');
+  const packTabBadge        = document.getElementById('packTabBadge');
+  const packBudgetUsed      = document.getElementById('packBudgetUsed');
   const packPrompt          = document.getElementById('packPrompt');
   const packPreview         = document.getElementById('packPreview');
   const packPreviewModes    = document.getElementById('packPreviewModes');
@@ -325,17 +318,14 @@
     if (homePage) homePage.classList.toggle('hidden', !shouldShow);
     if (shouldShow) {
       refreshHomePrompts();
-      loadPackBudget();
+      refreshHomeRecents();
+      loadAutoSubmitSetting();
+      applyDefaultHomeService();
       setTimeout(() => {
         if (homePrompt) homePrompt.focus();
         growHomePrompt();
       }, 0);
     }
-  }
-
-  async function loadPackBudget() {
-    try { packBudget = await api.getPackBudget(); } catch {}
-    renderPackBudgetUI();
   }
 
   async function openHome() {
@@ -399,10 +389,11 @@
     api.onTabHistoryUpdated((payload) => {
       tabHistoryItems = (payload && payload.items) || [];
       renderTabHistoryMenu();
+      renderHomeRecents();
     });
   }
 
-  // ---------- Home composer (context pack + prompt + model chooser) ----------
+  // ---------- Home composer (prompt + model chooser + recents) ----------
 
   function setHomeStatus(message, kind = '') {
     if (!homeStatus) return;
@@ -421,17 +412,30 @@
   function initHomeModelOptions() {
     if (!homeModel) return;
     homeModel.replaceChildren();
-    const auto = document.createElement('option');
-    auto.value = 'auto';
-    auto.textContent = 'Auto — route for me';
-    homeModel.appendChild(auto);
     for (const service of serviceOrder) {
       const opt = document.createElement('option');
       opt.value = service;
       opt.textContent = SERVICE_LABELS[service] || service;
       homeModel.appendChild(opt);
     }
-    homeModel.value = 'auto';
+    const auto = document.createElement('option');
+    auto.value = 'auto';
+    auto.textContent = 'Auto — route for me';
+    homeModel.appendChild(auto);
+    // Default to the last used service; only fall back to auto-routing when it
+    // is unknown. Avoids making the user re-pick on every launch.
+    homeModel.value = serviceOrder[0] || 'auto';
+    applyDefaultHomeService();
+  }
+
+  // Prefer the service the user last used. Kept async and non-fatal so a failed
+  // settings read never blocks the launcher.
+  async function applyDefaultHomeService() {
+    if (!homeModel || homeModelTouched) return;
+    try {
+      const active = await api.getActiveServiceSetting();
+      if (active && serviceOrder.includes(active)) homeModel.value = active;
+    } catch {}
   }
 
   async function updateHomeRouteReason() {
@@ -450,123 +454,54 @@
     } catch {}
   }
 
-  function homePackList() {
-    return Array.from(homePackItemsById.values()).sort(
-      (a, b) => a.relPath.localeCompare(b.relPath) || a.startLine - b.startLine
-    );
-  }
-
-  // Context supplied to the unified list for the Home composer. Home keeps the
-  // lighter action set (no whole-file/remove); it is a quick, ephemeral picker.
-  function homePackListContext() {
-    return {
-      included: (id) => homePackIncluded.has(id),
-      setIncluded: (id, on) => {
-        if (on) homePackIncluded.add(id);
-        else homePackIncluded.delete(id);
-      },
-      onSelectionChange: () => { refreshHomePackText(); },
-      onOpenFile: (group) => openPackFileInEditor(group),
-      onOpenItem: (it) => openPackItemInEditor(it),
-    };
-  }
-
-  function renderHomePackCandidates() {
-    if (!homePackCandidates) return;
-    renderPackList(homePackCandidates, homePackList(), homePackListContext());
-    paintHomePackMode();
-  }
-
-  function paintHomePackMode() {
-    const raw = homePackViewMode === 'raw';
-    if (homePackPreview) {
-      homePackPreview.textContent = homePackText;
-      homePackPreview.classList.toggle('hidden', !raw);
+  // Recent conversations, sourced from the shared tab history (the same list the
+  // toolbar's "reopen" menu uses). Lets Home be a resume hub, not an empty box.
+  function renderHomeRecents() {
+    if (!homeRecents || !homeRecentsList) return;
+    const items = (tabHistoryItems || []).slice(0, 6);
+    if (items.length === 0) {
+      homeRecents.classList.add('hidden');
+      return;
     }
-    if (homePackCandidates) homePackCandidates.classList.toggle('hidden', raw);
-  }
-
-  function updateHomePackMeter() {
-    if (!homeMeterFill) return;
-    const used = Array.from(homePackItemsById.values())
-      .filter((it) => homePackIncluded.has(it.id))
-      .reduce((n, it) => n + (Number(it.bytes) || 0), 0);
-    const pct = packBudget > 0 ? Math.min(100, (used / packBudget) * 100) : 0;
-    homeMeterFill.style.width = pct + '%';
-    homeMeterFill.classList.toggle('over', used > packBudget);
-  }
-
-  async function refreshHomePackText() {
-    const items = Array.from(homePackItemsById.values()).filter((it) => homePackIncluded.has(it.id));
-    const token = ++homePackPreviewSeq;
-    let bytes = 0;
-    try {
-      const res = await api.formatContextPack({
-        query: homePackQuery ? homePackQuery.value.trim() : '',
-        items,
+    homeRecents.classList.remove('hidden');
+    homeRecentsList.replaceChildren();
+    for (const item of items) {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'home-recent-item';
+      btn.title = item.label || item.url;
+      const svc = document.createElement('span');
+      svc.className = 'home-recent-service';
+      svc.textContent = SERVICE_LABELS[item.service] || item.service || '';
+      btn.appendChild(svc);
+      btn.appendChild(document.createTextNode(item.label || item.url));
+      btn.addEventListener('click', async () => {
+        await api.openConversation({ service: item.service, url: item.url });
+        await refreshTabs();
       });
-      // A newer run/toggle has happened while formatting was in flight; drop
-      // this response so `homePackText` (Copy / Insert payloads) stays current.
-      if (token !== homePackPreviewSeq) return;
-      homePackText = (res && res.text) || '';
-      bytes = (res && res.bytes) || 0;
+      li.appendChild(btn);
+      homeRecentsList.appendChild(li);
+    }
+    homeRecentsList.classList.toggle('hidden', homeRecentsCollapsed);
+    if (homeRecentsToggle) {
+      homeRecentsToggle.textContent = homeRecentsCollapsed ? 'Show' : 'Hide';
+    }
+  }
+
+  async function refreshHomeRecents() {
+    try {
+      const res = await api.getTabHistory();
+      tabHistoryItems = (res && res.items) || [];
     } catch {
-      if (token !== homePackPreviewSeq) return;
-      homePackText = '';
+      // Keep whatever is already rendered rather than flashing empty.
     }
-    paintHomePackMode();
-    updateHomePackMeter();
-    if (homePackSummary) {
-      homePackSummary.textContent = items.length
-        ? `${items.length} item${items.length === 1 ? '' : 's'} included · ${formatBytes(bytes)} of ${formatBytes(packBudget)}`
-        : '';
-    }
+    renderHomeRecents();
   }
 
-  async function runHomePack() {
-    const q = homePackQuery ? homePackQuery.value.trim() : '';
-    const prompt = homePrompt ? homePrompt.value.trim() : '';
-    if (!q && !prompt) {
-      setHomeStatus('Type a query first', 'error');
-      return;
-    }
-    setHomeStatus('Searching…');
-    const token = ++homePackSeq;
-    let res = null;
-    try {
-      res = await api.buildContextPack({
-        query: q,
-        semanticQuery: q || prompt,
-        budgetBytes: packBudget,
-        expand: {
-          references: homePackRefs ? homePackRefs.checked : true,
-          imports: homePackImports ? homePackImports.checked : true,
-          semantic: homePackSemantic ? homePackSemantic.checked : false,
-        },
-      });
-    } catch (err) {
-      if (token === homePackSeq) {
-        setHomeStatus('Pack build failed: ' + (err.message || 'unknown'), 'error');
-      }
-      return;
-    }
-    // A newer run has superseded this one; do not repaint stale candidates.
-    if (token !== homePackSeq) return;
-    if (!res || !res.ok) {
-      setHomeStatus((res && res.error) || 'Pack build failed', 'error');
-      return;
-    }
-    homePackItemsById = new Map();
-    homePackIncluded = new Set();
-    for (const it of res.items || []) {
-      homePackItemsById.set(it.id, it);
-      if (it.included) homePackIncluded.add(it.id);
-    }
-    renderHomePackCandidates();
-    await refreshHomePackText();
-    if (token !== homePackSeq) return; // superseded while the preview formatted
-    const added = (res.items || []).filter((it) => homePackIncluded.has(it.id)).length;
-    setHomeStatus(`${(res.items || []).length} candidate(s) · ${added} included`);
+  async function loadAutoSubmitSetting() {
+    if (!homeAutoSubmit) return;
+    try { homeAutoSubmit.checked = await api.getAutoSubmit(); } catch {}
   }
 
   async function refreshHomePrompts() {
@@ -606,8 +541,7 @@
 
   async function submitHome() {
     const prompt = homePrompt ? homePrompt.value.trim() : '';
-    const packText = homePackText.trim();
-    if (!prompt && !packText) {
+    if (!prompt) {
       setHomeStatus('Type a prompt first', 'error');
       return;
     }
@@ -615,7 +549,7 @@
     setHomeStatus('Opening…');
     if (homeSubmitBtn) homeSubmitBtn.disabled = true;
     try {
-      const res = await api.submitPrompt({ service, prompt, packText });
+      const res = await api.submitPrompt({ service, prompt });
       if (!res || !res.ok) {
         setHomeStatus((res && res.error) || 'Send failed', 'error');
         return;
@@ -623,7 +557,14 @@
       const label = SERVICE_LABELS[res.service] || res.service;
       const why = res.reason ? ` (${res.reason})` : '';
       // Keep the draft so it can be sent to another model without retyping.
-      setHomeStatus(`Sent to ${label}${why} — pick another model to send again`);
+      if (res.submitted) {
+        setHomeStatus(`Sent to ${label}${why}`);
+      } else if (res.submitError) {
+        setHomeStatus(`Ready in ${label}${why} — press Enter to send`);
+      } else {
+        setHomeStatus(`Sent to ${label}${why} — pick another model to send again`);
+      }
+      await refreshHomeRecents();
       await refreshTabs();
     } catch (err) {
       setHomeStatus('Send failed: ' + (err.message || 'unknown'), 'error');
@@ -633,29 +574,19 @@
   }
 
   if (homeSubmitBtn) homeSubmitBtn.addEventListener('click', submitHome);
-  if (homePackSearchBtn) homePackSearchBtn.addEventListener('click', runHomePack);
-  if (homePackQuery) {
-    homePackQuery.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); runHomePack(); }
+  if (homeContextBtn) {
+    // One source of truth for context: the toolbar's pack overlay.
+    homeContextBtn.addEventListener('click', () => openPackOverlay(''));
+  }
+  if (homeAutoSubmit) {
+    homeAutoSubmit.addEventListener('change', async () => {
+      try { await api.setAutoSubmit(homeAutoSubmit.checked); } catch {}
     });
   }
-  if (homePackSemantic) {
-    homePackSemantic.addEventListener('change', async () => {
-      if (homePackSemantic.checked) {
-        setHomeStatus('Enabling semantic search…');
-        const ok = await enableSemantic();
-        if (homePackQuery && homePackQuery.value.trim()) {
-          await runHomePack();
-        } else {
-          setHomeStatus(ok ? 'Semantic search ready' : 'Semantic search unavailable', ok ? '' : 'error');
-        }
-      } else {
-        semanticEnabled = false;
-        semanticBannerDismissed = false;
-        try { await api.setSemanticEnabled(false); } catch {}
-        await refreshSemanticBanner();
-        setHomeStatus('');
-      }
+  if (homeRecentsToggle) {
+    homeRecentsToggle.addEventListener('click', () => {
+      homeRecentsCollapsed = !homeRecentsCollapsed;
+      renderHomeRecents();
     });
   }
   if (homePrompt) {
@@ -670,7 +601,12 @@
       }
     });
   }
-  if (homeModel) homeModel.addEventListener('change', updateHomeRouteReason);
+  if (homeModel) {
+    homeModel.addEventListener('change', () => {
+      homeModelTouched = true;
+      updateHomeRouteReason();
+    });
+  }
   if (homePromptSelect) {
     homePromptSelect.addEventListener('change', () => {
       const opt = homePromptSelect.selectedOptions[0];
@@ -2237,10 +2173,20 @@
 
   let packItemsById = new Map();   // id -> item for the current search
   let packIncluded = new Set();
-  let packBudget = 32 * 1024;
+  let packSignature = new Set();   // ids shown "signature only" (display only)
+  let packBudgetTokens = 8000;     // user-facing budget, in tokens
   let packSeq = 0;
   let packPreviewSeq = 0;  // refreshPackPreview (formatContextPack) staleness
+  let packFocusId = null;  // item shown in the Evaluate viewer / keyboard cursor
+  let packView = 'evaluate';  // 'evaluate' | 'pack'
+  let packPeekBack = null;    // view to restore after a peek-to-Pack
+  let packPeekTimer = null;
+  let packLastPeek = 0;
+  const packNeighborCache = new Map();  // path -> string[] (full file lines)
   const packExpand = { references: true, imports: true };
+
+  // Keep in step with BYTES_PER_TOKEN in main/contextPack.js.
+  const PACK_BYTES_PER_TOKEN = 3.5;
 
   const packExpandRefs = document.getElementById('packExpandRefs');
   const packExpandImports = document.getElementById('packExpandImports');
@@ -2271,9 +2217,8 @@
     const indexing = Boolean(st.indexing);
     const busy = downloading || indexing;
 
-    // Keep the checkboxes in sync with the persisted state at all times.
+    // Keep the checkbox in sync with the persisted state at all times.
     if (packSemantic) packSemantic.checked = enabled;
-    if (homePackSemantic) homePackSemantic.checked = enabled;
 
     // Ready + enabled: fold the banner away.
     if (enabled && st.ready && !busy) {
@@ -2354,7 +2299,6 @@
     if (typeof api.setSemanticEnabled !== 'function') return false;
     semanticEnabled = true;
     if (packSemantic) packSemantic.checked = true;
-    if (homePackSemantic) homePackSemantic.checked = true;
     try { await api.setSemanticEnabled(true); } catch {}
 
     // Auto-download the model first when it isn't installed yet. A missing
@@ -2442,6 +2386,19 @@
     return it.startLine === it.endLine ? `L${it.startLine}` : `L${it.startLine}–${it.endLine}`;
   }
 
+  // Estimated prompt cost of a single item, matching the backend's byte estimate.
+  function packItemTokens(it) {
+    const bytes = Number(it && it.bytes) || 0;
+    return Math.max(1, Math.round(bytes / PACK_BYTES_PER_TOKEN));
+  }
+
+  function formatTokens(n) {
+    const t = Number(n) || 0;
+    if (t >= 1000 && t % 1000 === 0) return `${t / 1000}k t`;
+    if (t >= 1000) return `${(t / 1000).toFixed(1)}k t`;
+    return `${t} t`;
+  }
+
   function makePackKindBadge(kind) {
     const el = document.createElement('span');
     el.className = 'pack-kind kind-' + kind;
@@ -2462,7 +2419,7 @@
   function makePackRangeMeta(it) {
     const meta = document.createElement('span');
     meta.className = 'pack-cand-meta';
-    meta.textContent = `${packRangeLabel(it)} · ${formatBytes(it.bytes)}`;
+    meta.textContent = `${packRangeLabel(it)} · ${packItemTokens(it)}t`;
     return meta;
   }
 
@@ -2535,9 +2492,10 @@
     return { li, buildCode };
   }
 
-  function makePackDeclRow(it, ctx) {
+  function makePackDeclRow(it, ctx, opts = {}) {
     const li = document.createElement('li');
     li.className = 'pack-candidate';
+    if (it.id === packFocusId) li.classList.add('focused');
     const setExcluded = (off) => li.classList.toggle('excluded', off);
     setExcluded(!ctx.included(it.id));
 
@@ -2548,6 +2506,8 @@
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = ctx.included(it.id);
+    // Keep a checkbox tick from also selecting the row's hit.
+    cb.addEventListener('click', (e) => e.stopPropagation());
     cb.addEventListener('change', () => {
       ctx.setIncluded(it.id, cb.checked);
       setExcluded(!cb.checked);
@@ -2557,6 +2517,13 @@
     label.appendChild(makePackKindBadge(it.kind));
     label.appendChild(makePackChildLabel(it));
     label.appendChild(makePackRangeMeta(it));
+    // Clicking a row (not its checkbox or actions) evaluates it in the right pane.
+    if (typeof ctx.onFocus === 'function') {
+      label.addEventListener('click', (e) => {
+        if (e.target.closest('input,button')) return;
+        ctx.onFocus(it);
+      });
+    }
     row.appendChild(label);
 
     if (typeof ctx.onOpenItem === 'function') {
@@ -2605,21 +2572,25 @@
 
     li.appendChild(row);
 
-    const wrap = document.createElement('div');
-    wrap.className = 'pack-code-wrap';
-    li.appendChild(wrap);
+    // The compact tree omits source entirely; the right panes render it.
+    let buildCode = () => {};
+    if (!opts.compact) {
+      const wrap = document.createElement('div');
+      wrap.className = 'pack-code-wrap';
+      li.appendChild(wrap);
 
-    let built = false;
-    const buildCode = () => {
-      if (built) return;
-      built = true;
-      const code = document.createElement('div');
-      code.className = 'snippet-code pack-code';
-      appendCodeRows(code, String(it.body || '').replace(/\s+$/, ''), it.lang || 'text', {
-        startLine: it.startLine || 1,
-      });
-      wrap.appendChild(code);
-    };
+      let built = false;
+      buildCode = () => {
+        if (built) return;
+        built = true;
+        const code = document.createElement('div');
+        code.className = 'snippet-code pack-code';
+        appendCodeRows(code, String(it.body || '').replace(/\s+$/, ''), it.lang || 'text', {
+          startLine: it.startLine || 1,
+        });
+        wrap.appendChild(code);
+      };
+    }
 
     return { li, id: it.id, checkbox: cb, setExcluded, buildCode };
   }
@@ -2627,7 +2598,7 @@
   // A collapsible file section. All declaration rows are built eagerly (cheap
   // metadata) so selection state is always correct; their code is filled on the
   // first open so a large pack never builds every highlighted block up front.
-  function makePackFileSection(group, ctx, defaultOpen) {
+  function makePackFileSection(group, ctx, defaultOpen, opts = {}) {
     const li = document.createElement('li');
     li.className = 'pack-file pack-file-sec';
 
@@ -2686,11 +2657,11 @@
     const rows = [];
     let importsRow = null;
     for (const it of group.items) {
-      if (!importsRow && it.imports && it.imports.trim()) {
+      if (!opts.compact && !importsRow && it.imports && it.imports.trim()) {
         importsRow = makePackImportsRow(it);
         children.appendChild(importsRow.li);
       }
-      const row = makePackDeclRow(it, ctx);
+      const row = makePackDeclRow(it, ctx, opts);
       children.appendChild(row.li);
       rows.push(row);
     }
@@ -2827,6 +2798,39 @@
     container.appendChild(root.li);
   }
 
+  // The left candidate tree: file groups + rows, metadata only (no code).
+  function renderPackTree(container, items, ctx) {
+    if (!container) return;
+    container.replaceChildren();
+
+    if (!items.length) {
+      const empty = document.createElement('li');
+      empty.className = 'result-empty';
+      empty.textContent = 'No candidates';
+      container.appendChild(empty);
+      return;
+    }
+
+    const groups = packFileGroups(items);
+    // Any include change re-syncs every tri-state checkbox (file + root) before
+    // notifying the caller, so the hierarchy always reflects the item state.
+    const localCtx = Object.assign({}, ctx);
+    const sections = [];
+    const rootRef = { sync: null };
+    localCtx.onSelectionChange = () => {
+      for (const sec of sections) sec.sync();
+      if (rootRef.sync) rootRef.sync();
+      ctx.onSelectionChange();
+    };
+
+    for (let gi = 0; gi < groups.length; gi++) {
+      sections.push(makePackFileSection(groups[gi], localCtx, gi === 0, { compact: true }));
+    }
+    const root = makePackRootRow(items, sections, localCtx);
+    rootRef.sync = root.sync;
+    container.appendChild(root.li);
+  }
+
   // The message that Copy/Insert produce: the instruction (if any) followed by
   // the assembled context pack. When the "Refine" toggle is on, the instruction
   // runs through the deterministic refiner first; the context is never rewritten.
@@ -2848,25 +2852,37 @@
     return [effective, context].filter(Boolean).join('\n\n');
   }
 
+  function packBudgetBytes() {
+    return Math.max(
+      4 * 1024,
+      Math.min(512 * 1024, Math.round(packBudgetTokens * PACK_BYTES_PER_TOKEN))
+    );
+  }
+
   function updatePackMeter() {
-    if (!packMeterFill) return;
-    const used = includedPackItems().reduce((n, it) => n + (Number(it.bytes) || 0), 0);
-    const pct = packBudget > 0 ? Math.min(100, (used / packBudget) * 100) : 0;
-    packMeterFill.style.width = pct + '%';
-    packMeterFill.classList.toggle('over', used > packBudget);
+    const usedBytes = includedPackItems().reduce((n, it) => n + (Number(it.bytes) || 0), 0);
+    const usedTokens = Math.round(usedBytes / PACK_BYTES_PER_TOKEN);
+    const budgetBytes = packBudgetBytes();
+    const pct = budgetBytes > 0 ? Math.min(100, (usedBytes / budgetBytes) * 100) : 0;
+    const over = usedBytes > budgetBytes;
+    if (packMeterFill) {
+      packMeterFill.style.width = pct + '%';
+      packMeterFill.classList.toggle('over', over);
+    }
+    if (packBudgetUsed) {
+      packBudgetUsed.textContent = `${usedTokens} / ${packBudgetTokens}t`;
+      packBudgetUsed.classList.toggle('over', over);
+    }
+    if (packTabBadge) packTabBadge.textContent = `${packIncluded.size} · ${usedTokens}t`;
   }
 
   function renderPackBudgetUI() {
-    const kb = Math.max(4, Math.min(512, Math.round(packBudget / 1024)));
-    if (packBudgetSlider) packBudgetSlider.value = String(kb);
-    if (packBudgetValue) packBudgetValue.textContent = `${kb} KB`;
-    if (homeBudgetSlider) homeBudgetSlider.value = String(kb);
-    if (homeBudgetValue) homeBudgetValue.textContent = `${kb} KB`;
+    if (packBudgetSlider) packBudgetSlider.value = String(packBudgetTokens);
+    if (packBudgetValue) packBudgetValue.textContent = formatTokens(packBudgetTokens);
     document.querySelectorAll('.pack-preset').forEach((b) => {
-      b.classList.toggle('active', Number(b.dataset.bytes) === packBudget);
+      b.classList.toggle('active', Number(b.dataset.tokens) === packBudgetTokens);
     });
     updatePackMeter();
-    updateHomePackMeter();
   }
 
   const PACK_BADGE = {
@@ -2877,31 +2893,434 @@
     window: 'ctx',
   };
 
-  // Context supplied to the unified list for the pack overlay.
-  function packListContext() {
-    return {
+  function getPackItem(id) {
+    if (id == null) return null;
+    return packItemsById.get(id) || null;
+  }
+
+  // Selection callbacks shared by the tree and the Pack pane. Any change
+  // re-renders both panes (the list is capped) and refreshes the payload.
+  function packSelectionContext(extra) {
+    return Object.assign({
       included: (id) => packIncluded.has(id),
       setIncluded: (id, on) => {
         if (on) packIncluded.add(id);
         else packIncluded.delete(id);
       },
-      onSelectionChange: () => { refreshPackPreview(); },
+      onSelectionChange: () => { onPackSelectionChanged(); },
       onOpenFile: (group) => openPackFileInEditor(group),
       onOpenItem: (it) => openPackItemInEditor(it),
       onWholeFile: (it) => toggleWholeFile(it),
       onRemove: (it) => {
         packItemsById.delete(it.id);
         packIncluded.delete(it.id);
-        renderPackCandidates();
-        refreshPackPreview();
+        packSignature.delete(it.id);
+        if (packFocusId === it.id) {
+          const next = sortedPackItems().find((x) => x.id !== it.id);
+          packFocusId = next ? next.id : null;
+        }
+        onPackSelectionChanged();
       },
-    };
+    }, extra || {});
+  }
+
+  function packTreeContext() {
+    return packSelectionContext({ onFocus: (it) => focusPackHit(it.id) });
+  }
+
+  // An include / remove / whole-file change touches both panes, the meter, and
+  // the payload. Scroll positions survive the rebuild so the action does not jump.
+  function onPackSelectionChanged() {
+    const treeScroll = packCandidates ? packCandidates.scrollTop : 0;
+    const bodyScroll = packBody ? packBody.scrollTop : 0;
+    renderPackTree(packCandidates, sortedPackItems(), packTreeContext());
+    renderPackBody();
+    if (packCandidates) packCandidates.scrollTop = treeScroll;
+    if (packBody) packBody.scrollTop = bodyScroll;
+    refreshPackPreview();
   }
 
   function renderPackCandidates() {
-    if (!packCandidates) return;
-    renderPackList(packCandidates, sortedPackItems(), packListContext());
+    renderPackTree(packCandidates, sortedPackItems(), packTreeContext());
+    renderPackBody();
     paintPackMode();
+  }
+
+  // ---------- Right-pane tabs + Evaluate / Pack ----------
+
+  function updatePackTabs() {
+    document.querySelectorAll('.pack-tab').forEach((t) => {
+      const on = t.dataset.view === packView;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function renderPackBody() {
+    if (!packBody) return;
+    if (packView === 'pack') renderPackChosen(packBody);
+    else renderPackEvaluate(packBody);
+    updatePackTabs();
+    updatePackMeter();
+  }
+
+  function focusPackHit(id) {
+    const it = getPackItem(id);
+    if (!it) return;
+    cancelPackPeek();
+    packFocusId = it.id;
+    packView = 'evaluate';
+    renderPackBody();
+    // Keep the focused row visible + flagged in the tree.
+    const treeScroll = packCandidates ? packCandidates.scrollTop : 0;
+    renderPackTree(packCandidates, sortedPackItems(), packTreeContext());
+    if (packCandidates) {
+      packCandidates.scrollTop = treeScroll;
+      const row = packCandidates.querySelector('.pack-candidate.focused');
+      if (row) row.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function movePackSibling(dir) {
+    const it = getPackItem(packFocusId);
+    if (!it) return;
+    const sibs = sortedPackItems()
+      .filter((x) => x.relPath === it.relPath)
+      .sort((a, b) => a.startLine - b.startLine);
+    const k = sibs.findIndex((x) => x.id === it.id);
+    const nk = Math.max(0, Math.min(sibs.length - 1, k + dir));
+    if (sibs[nk]) focusPackHit(sibs[nk].id);
+  }
+
+  // Keyboard cursor: walk the same order the tree renders (path, then line).
+  function movePackKb(dir) {
+    const flat = sortedPackItems();
+    if (!flat.length) return;
+    let idx = flat.findIndex((x) => x.id === packFocusId);
+    if (idx === -1) idx = dir > 0 ? -1 : flat.length;
+    idx = Math.max(0, Math.min(flat.length - 1, idx + dir));
+    focusPackHit(flat[idx].id);
+  }
+
+  function setPackView(view) {
+    if (view !== 'evaluate' && view !== 'pack') return;
+    cancelPackPeek();
+    packView = view;
+    renderPackBody();
+  }
+
+  // Peek-to-Pack: briefly show the Pack pane when a hit is ticked so the user
+  // sees it land, then return. Rate-limited so rapid ticking never yanks focus.
+  function peekPack() {
+    if (packViewMode === 'raw' || packView === 'pack') return;
+    const now = Date.now();
+    if (now - packLastPeek < 2500) return;
+    packLastPeek = now;
+    clearTimeout(packPeekTimer);
+    packPeekBack = packView;
+    packView = 'pack';
+    renderPackBody();
+    packPeekTimer = setTimeout(() => {
+      packPeekTimer = null;
+      if (packPeekBack) {
+        packView = packPeekBack;
+        packPeekBack = null;
+        renderPackBody();
+      }
+    }, 900);
+  }
+
+  function cancelPackPeek() {
+    clearTimeout(packPeekTimer);
+    packPeekTimer = null;
+    packPeekBack = null;
+  }
+
+  // Ranges of included items that overlap in the same file (same lines twice).
+  function packOverlaps(list) {
+    const out = [];
+    for (const g of packFileGroups(list)) {
+      const s = g.items.slice().sort((a, b) => a.startLine - b.startLine);
+      for (let i = 1; i < s.length; i++) {
+        if (s[i].startLine <= s[i - 1].endLine) out.push([g.relPath, s[i - 1], s[i]]);
+      }
+    }
+    return out;
+  }
+
+  function makePackChips(items, ctx) {
+    const wrap = document.createElement('div');
+    wrap.className = 'pack-chips';
+    for (const it of items) {
+      const chip = document.createElement('span');
+      chip.className = 'pack-chip';
+      chip.title = `${it.path || it.relPath} · ${packRangeLabel(it)}`;
+      const label = document.createElement('span');
+      label.textContent = `${it.relPath} › ${it.symbol || packRangeLabel(it)}`;
+      chip.appendChild(label);
+      const t = document.createElement('span');
+      t.className = 'm';
+      t.textContent = `${packItemTokens(it)}t`;
+      chip.appendChild(t);
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'pack-chip-rm';
+      rm.textContent = '×';
+      rm.title = 'Remove from pack';
+      rm.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.onRemove(it);
+      });
+      chip.appendChild(rm);
+      chip.addEventListener('click', () => focusPackHit(it.id));
+      wrap.appendChild(chip);
+    }
+    return wrap;
+  }
+
+  function renderPackChosen(container) {
+    container.replaceChildren();
+    const items = includedPackItems();
+    const ctx = packSelectionContext();
+
+    if (!items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'pack-empty';
+      empty.textContent = 'Nothing selected yet. Tick results in the tree — they land here, grouped by file and sized against your budget.';
+      container.appendChild(empty);
+      return;
+    }
+
+    const overlaps = packOverlaps(items);
+    if (overlaps.length) {
+      const warn = document.createElement('div');
+      warn.className = 'pack-overlap';
+      const key = document.createElement('span');
+      key.className = 'pack-overlap-key';
+      key.textContent = 'Overlap';
+      warn.appendChild(key);
+      const txt = document.createElement('span');
+      txt.textContent = overlaps
+        .map(([f, x, y]) => `${f} L${x.startLine}–${x.endLine} overlaps L${y.startLine}–${y.endLine}`)
+        .join(' · ') + ' — same lines sent twice';
+      warn.appendChild(txt);
+      container.appendChild(warn);
+    }
+
+    const list = document.createElement('ul');
+    list.className = 'pack-list pack-chosen';
+    list.id = 'packChosen';
+    container.appendChild(list);
+    renderPackList(list, items, ctx);
+
+    container.appendChild(makePackChips(items, ctx));
+  }
+
+  function synthPackWhy(it) {
+    const q = packQuery ? packQuery.value.trim() : '';
+    const parts = [];
+    if (it.kind === 'definition') parts.push(q ? `Defines “${q}”` : 'Definition');
+    else if (it.kind === 'reference') parts.push(q ? `Call site of “${q}”` : 'Call site');
+    else if (it.kind === 'import') parts.push('Reached through a relative import');
+    else if (it.kind === 'declaration') parts.push('Enclosing declaration of a match');
+    else parts.push('Context window around a match');
+    if (it.wordMatch) parts.push('exact word match');
+    if (Number(it.semanticScore) > 0) parts.push('semantic similarity');
+    if (Number(it.hitCount) > 1) parts.push(`${it.hitCount} hits merged`);
+    return parts.join(' · ');
+  }
+
+  const EVAL_CONTEXT_LINES = 4;
+
+  function appendEvalLine(code, ln, text, hit) {
+    const row = document.createElement('span');
+    row.className = 'pack-eval-line' + (hit ? ' hit' : '');
+    const num = document.createElement('span');
+    num.className = 'ln';
+    num.textContent = ln == null ? '' : String(ln);
+    row.appendChild(num);
+    row.appendChild(document.createTextNode(text));
+    code.appendChild(row);
+  }
+
+  function paintPackEvalCode(it) {
+    const code = document.getElementById('packEvalCode');
+    if (!code) return;
+    code.replaceChildren();
+
+    // Signature-only display: first snippet line plus an ellipsis. The payload
+    // is intentionally unchanged (this is a viewing aid only).
+    if (packSignature.has(it.id)) {
+      const first = String(it.body || '').split('\n')[0] || '';
+      appendEvalLine(code, it.startLine || 1, first, true);
+      appendEvalLine(code, null, '    ...', true);
+      return;
+    }
+
+    const cached = packNeighborCache.get(it.path);
+    const lines = Array.isArray(cached) && cached.length ? cached : null;
+    const startLine = it.startLine || 1;
+    const endLine = it.endLine || startLine;
+
+    if (lines) {
+      const from = Math.max(1, startLine - EVAL_CONTEXT_LINES);
+      const to = Math.min(lines.length, endLine + EVAL_CONTEXT_LINES);
+      for (let ln = from; ln <= to; ln++) {
+        appendEvalLine(code, ln, lines[ln - 1] || '', ln >= startLine && ln <= endLine);
+      }
+      return;
+    }
+
+    // No neighbours yet: show the snippet, then load the surrounding lines.
+    String(it.body || '').split('\n').forEach((l, n) => {
+      appendEvalLine(code, startLine + n, l, true);
+    });
+    loadPackNeighbors(it);
+  }
+
+  async function loadPackNeighbors(it) {
+    const p = it && it.path;
+    if (!p || packNeighborCache.has(p)) return;
+    packNeighborCache.set(p, null);   // in-flight marker
+    try {
+      const res = await api.readFile(p);
+      packNeighborCache.set(
+        p,
+        res && typeof res.content === 'string' ? res.content.split(/\r?\n/) : []
+      );
+    } catch {
+      packNeighborCache.set(p, []);
+    }
+    if (packFocusId === it.id && packView === 'evaluate') paintPackEvalCode(it);
+  }
+
+  function renderPackEvaluate(container) {
+    container.replaceChildren();
+    const it = getPackItem(packFocusId);
+    if (!it) {
+      const empty = document.createElement('p');
+      empty.className = 'pack-empty';
+      empty.textContent = 'Click a hit in the tree to evaluate it here — you get the hit, its neighbours, why it matched, and the other hits in the same file.';
+      container.appendChild(empty);
+      return;
+    }
+
+    const header = document.createElement('div');
+    header.className = 'pack-eval-head';
+    const fileEl = document.createElement('span');
+    fileEl.className = 'pack-eval-file';
+    fileEl.textContent = it.relPath;
+    header.appendChild(fileEl);
+    const arrow = document.createElement('span');
+    arrow.className = 'm';
+    arrow.textContent = '›';
+    header.appendChild(arrow);
+    const symEl = document.createElement('span');
+    symEl.className = 'pack-eval-sym';
+    symEl.textContent = it.symbol || packRangeLabel(it);
+    header.appendChild(symEl);
+    header.appendChild(makePackKindBadge(it.kind));
+    const rangeEl = document.createElement('span');
+    rangeEl.className = 'pack-eval-range';
+    rangeEl.textContent = `${packRangeLabel(it)} · ${packItemTokens(it)}t`;
+    header.appendChild(rangeEl);
+    container.appendChild(header);
+
+    const why = document.createElement('div');
+    why.className = 'pack-why';
+    const whyKey = document.createElement('span');
+    whyKey.className = 'pack-why-key';
+    whyKey.textContent = 'why this hit';
+    why.appendChild(whyKey);
+    const whyTxt = document.createElement('span');
+    whyTxt.textContent = synthPackWhy(it);
+    why.appendChild(whyTxt);
+    container.appendChild(why);
+
+    const sibs = sortedPackItems()
+      .filter((x) => x.relPath === it.relPath)
+      .sort((a, b) => a.startLine - b.startLine);
+    const k = sibs.findIndex((x) => x.id === it.id);
+
+    const ctl = document.createElement('div');
+    ctl.className = 'pack-eval-ctl';
+
+    const incLabel = document.createElement('label');
+    incLabel.className = 'opt';
+    const incCb = document.createElement('input');
+    incCb.type = 'checkbox';
+    incCb.checked = packIncluded.has(it.id);
+    incCb.addEventListener('change', () => {
+      if (incCb.checked) packIncluded.add(it.id);
+      else packIncluded.delete(it.id);
+      onPackSelectionChanged();
+      if (incCb.checked) peekPack();
+    });
+    incLabel.appendChild(incCb);
+    incLabel.appendChild(document.createTextNode('include in pack'));
+    ctl.appendChild(incLabel);
+
+    const sigLabel = document.createElement('label');
+    sigLabel.className = 'opt';
+    sigLabel.title = 'Display only — the assembled payload is unchanged';
+    const sigCb = document.createElement('input');
+    sigCb.type = 'checkbox';
+    sigCb.checked = packSignature.has(it.id);
+    sigCb.addEventListener('change', () => {
+      if (sigCb.checked) packSignature.add(it.id);
+      else packSignature.delete(it.id);
+      renderPackBody();
+    });
+    sigLabel.appendChild(sigCb);
+    sigLabel.appendChild(document.createTextNode('signature only'));
+    ctl.appendChild(sigLabel);
+
+    const wholeBtn = document.createElement('button');
+    wholeBtn.type = 'button';
+    wholeBtn.className = 'pack-whole' + (it.wholeFile ? ' active' : '');
+    wholeBtn.textContent = '{} whole file';
+    wholeBtn.title = it.wholeFile
+      ? 'Whole file included — click for snippet only'
+      : 'Include the whole file';
+    wholeBtn.addEventListener('click', () => toggleWholeFile(it));
+    ctl.appendChild(wholeBtn);
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'pack-open';
+    openBtn.textContent = '⌨ open';
+    openBtn.title = 'Open in code editor at this line';
+    openBtn.addEventListener('click', () => openPackItemInEditor(it));
+    ctl.appendChild(openBtn);
+
+    const prev = document.createElement('button');
+    prev.type = 'button';
+    prev.className = 'ghost-btn small';
+    prev.textContent = '◀ prev';
+    prev.disabled = k <= 0;
+    prev.addEventListener('click', () => movePackSibling(-1));
+    ctl.appendChild(prev);
+
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'ghost-btn small';
+    next.textContent = 'next ▶';
+    next.disabled = k < 0 || k >= sibs.length - 1;
+    next.addEventListener('click', () => movePackSibling(1));
+    ctl.appendChild(next);
+
+    const count = document.createElement('span');
+    count.className = 'pack-eval-range';
+    count.textContent = sibs.length ? `hit ${k + 1} of ${sibs.length} in this file` : '';
+    ctl.appendChild(count);
+    container.appendChild(ctl);
+
+    const code = document.createElement('div');
+    code.className = 'pack-eval-code';
+    code.id = 'packEvalCode';
+    container.appendChild(code);
+    paintPackEvalCode(it);
   }
 
   function byteLengthUtf8(s) {
@@ -2935,15 +3354,15 @@
     refreshPackPreview();
   }
 
-  // Toggle the overlay between the interactive list (Rendered) and the flat
-  // payload (Raw). The payload always reflects the included subset.
+  // Toggle the overlay between the interactive two-pane workspace (Rendered)
+  // and the flat payload (Raw). The payload always reflects the included subset.
   function paintPackMode() {
     const raw = packViewMode === 'raw';
     if (packPreview) {
       packPreview.textContent = packRawText;
       packPreview.classList.toggle('hidden', !raw);
     }
-    if (packCandidates) packCandidates.classList.toggle('hidden', raw);
+    if (packMain) packMain.classList.toggle('hidden', raw);
   }
 
   // Wire a Rendered/Raw toggle group. `onChange` re-paints the surface.
@@ -2995,7 +3414,7 @@
     if (packSummary) {
       const total = packItemsById.size;
       packSummary.textContent = total
-        ? `${items.length}/${total} included · ${formatBytes(bytes)} of ${formatBytes(packBudget)}`
+        ? `${items.length}/${total} included · ${tokens}t of ${packBudgetTokens}t`
         : '';
     }
   }
@@ -3004,6 +3423,10 @@
     packSeq++;
     packItemsById = new Map();
     packIncluded = new Set();
+    packSignature = new Set();
+    packFocusId = null;
+    packView = 'evaluate';
+    cancelPackPeek();
     renderPackCandidates();
     refreshPackPreview();
     setPackStatus('');
@@ -3025,7 +3448,7 @@
       res = await api.buildContextPack({
         query: q,
         semanticQuery,
-        budgetBytes: packBudget,
+        budgetBytes: packBudgetBytes(),
         expand: {
           references: packExpand.references,
           imports: packExpand.imports,
@@ -3048,12 +3471,20 @@
     // context (which would also blow past the per-search budget).
     packItemsById = new Map();
     packIncluded = new Set();
+    packSignature = new Set();
+    packNeighborCache.clear();
 
     const returned = res.items || [];
     for (const it of returned) {
       packItemsById.set(it.id, it);
       if (it.included) packIncluded.add(it.id);
     }
+
+    // Open on the top hit so Evaluate has something to show.
+    const first = returned.find((it) => it.included) || returned[0] || null;
+    packFocusId = first ? first.id : null;
+    packView = 'evaluate';
+    cancelPackPeek();
 
     renderPackCandidates();
     await refreshPackPreview();
@@ -3068,18 +3499,17 @@
     );
   }
 
-  async function setPackBudget(bytes, { persist = true, rerun = true } = {}) {
-    const b = Number(bytes);
-    if (!Number.isFinite(b) || b <= 0) return;
-    packBudget = Math.round(b);
+  async function setPackBudgetTokens(tokens, { persist = true, rerun = true } = {}) {
+    const t = Number(tokens);
+    if (!Number.isFinite(t) || t <= 0) return;
+    packBudgetTokens = Math.max(1000, Math.min(150000, Math.round(t)));
     renderPackBudgetUI();
     if (persist) {
-      try { await api.setPackBudget(packBudget); } catch {}
+      try { await api.setPackBudget(packBudgetBytes()); } catch {}
     }
     if (!rerun) return;
     // Rebuild the surface the user is looking at, if it already has a pack.
     if (packOverlayOpen && packItemsById.size > 0) await runPack();
-    else if (homeVisible && homePackItemsById.size > 0) await runHomePack();
   }
 
   async function openPackOverlay(query) {
@@ -3094,11 +3524,33 @@
     packOverlay.classList.remove('hidden');
     await api.setChatVisible(false);
 
+    // Always open in the interactive workspace, even if the last session ended
+    // on the Raw payload.
+    packViewMode = 'rendered';
+    if (packPreviewModes) {
+      packPreviewModes.querySelectorAll('.preview-mode-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === 'rendered');
+      });
+    }
+
     // Start each modal session with an empty pack.
     packItemsById = new Map();
     packIncluded = new Set();
+    packSignature = new Set();
+    packNeighborCache.clear();
+    packFocusId = null;
+    packView = 'evaluate';
+    cancelPackPeek();
 
-    try { packBudget = await api.getPackBudget(); } catch {}
+    try {
+      const bytes = await api.getPackBudget();
+      if (Number.isFinite(bytes) && bytes > 0) {
+        packBudgetTokens = Math.max(
+          1000,
+          Math.min(150000, Math.round(bytes / PACK_BYTES_PER_TOKEN))
+        );
+      }
+    } catch {}
     renderPackBudgetUI();
 
     if (packRefine) {
@@ -3216,24 +3668,14 @@
     });
   }
   document.querySelectorAll('.pack-preset').forEach((b) => {
-    b.addEventListener('click', () => setPackBudget(Number(b.dataset.bytes)));
+    b.addEventListener('click', () => setPackBudgetTokens(Number(b.dataset.tokens)));
   });
   if (packBudgetSlider) {
     packBudgetSlider.addEventListener('input', () => {
-      const kb = Number(packBudgetSlider.value);
-      if (packBudgetValue) packBudgetValue.textContent = `${kb} KB`;
+      if (packBudgetValue) packBudgetValue.textContent = formatTokens(Number(packBudgetSlider.value));
     });
     packBudgetSlider.addEventListener('change', () => {
-      setPackBudget(Number(packBudgetSlider.value) * 1024);
-    });
-  }
-  if (homeBudgetSlider) {
-    homeBudgetSlider.addEventListener('input', () => {
-      const kb = Number(homeBudgetSlider.value);
-      if (homeBudgetValue) homeBudgetValue.textContent = `${kb} KB`;
-    });
-    homeBudgetSlider.addEventListener('change', () => {
-      setPackBudget(Number(homeBudgetSlider.value) * 1024);
+      setPackBudgetTokens(Number(packBudgetSlider.value));
     });
   }
   if (packCopyBtn) {
@@ -3253,12 +3695,73 @@
     (m) => { packViewMode = m; },
     () => { paintPackMode(); }
   );
-  wirePreviewModes(
-    homePackPreviewModes,
-    () => homePackViewMode,
-    (m) => { homePackViewMode = m; },
-    () => { paintHomePackMode(); }
-  );
+
+  // Evaluate / Pack tabs.
+  document.querySelectorAll('.pack-tab').forEach((t) => {
+    t.addEventListener('click', () => setPackView(t.dataset.view));
+  });
+
+  // Draggable splitter between the candidate tree and the right panes.
+  (function () {
+    if (!packSplit || !packMain) return;
+    let dragging = false;
+    packSplit.addEventListener('mousedown', (e) => {
+      dragging = true;
+      packSplit.classList.add('on');
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const rect = packMain.getBoundingClientRect();
+      const w = Math.max(200, Math.min(rect.width - 320, e.clientX - rect.left));
+      packMain.style.setProperty('--pack-tree-w', w + 'px');
+    });
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      packSplit.classList.remove('on');
+      document.body.style.userSelect = '';
+    });
+  })();
+
+  // Keyboard navigation while the composer is open and focus is not in a field.
+  document.addEventListener('keydown', (e) => {
+    if (!packOverlayOpen || packViewMode === 'raw') return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if ((e.key === ' ' || e.key === 'Enter') && tag === 'BUTTON') return;
+
+    if (e.key === 'ArrowDown' || e.key === 'j') {
+      movePackKb(1);
+      e.preventDefault();
+    } else if (e.key === 'ArrowUp' || e.key === 'k') {
+      movePackKb(-1);
+      e.preventDefault();
+    } else if (e.key === '[') {
+      movePackSibling(-1);
+      e.preventDefault();
+    } else if (e.key === ']') {
+      movePackSibling(1);
+      e.preventDefault();
+    } else if (e.key === ' ') {
+      const it = getPackItem(packFocusId);
+      if (it) {
+        const adding = !packIncluded.has(it.id);
+        if (adding) packIncluded.add(it.id);
+        else packIncluded.delete(it.id);
+        onPackSelectionChanged();
+        if (adding) peekPack();
+        e.preventDefault();
+      }
+    } else if (e.key === 'Enter') {
+      if (packFocusId != null) {
+        focusPackHit(packFocusId);
+        e.preventDefault();
+      }
+    }
+  });
   // Shared by both "Send to Edit" buttons; `mode` selects whole files vs the
   // packed declaration snippets only.
   async function sendPackToEdit(mode) {

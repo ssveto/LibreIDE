@@ -24,6 +24,8 @@ const { SemanticIndexer } = require('./main/embed/indexer');
 const { safeStorage } = require('electron');
 
 const { attachFileToService } = require('./main/attach/attach-driver');
+const { getAdapter } = require('./main/attach');
+const { submitShortcut } = require('./main/submit');
 const { searchWorkspace } = require('./main/search');
 const {
   buildContextPack,
@@ -245,6 +247,10 @@ app.on('second-instance', () => {
 // ---------- Settings Persistence ----------
 
 const settingsPath = path.join(app.getPath('userData'), 'settings.json');
+// On a brand-new install the very first send should succeed without a sign-in,
+// so bootstrap to a service that works anonymously. Once the user picks a
+// service it sticks (last-used default thereafter).
+const BOOTSTRAP_SERVICE = 'qwen';
 let settings = {
   sources: [],
   disabledPaths: [],
@@ -263,6 +269,9 @@ let settings = {
   semanticRerankAlpha: 0.5,
   editorWindowBounds: null,
   watchResponses: false,
+  // Opt-in: after injecting a prompt into a service composer, also fire its
+  // send action. Off by default because sends are irreversible.
+  autoSubmit: false,
 };
 
 // Prompts always available in the Edit, Context Pack, and Home dropdowns.
@@ -455,8 +464,10 @@ try {
     settings.semanticRerankAlpha = 0.5;
   }
   if (typeof settings.watchResponses !== 'boolean') settings.watchResponses = false;
+  if (typeof settings.autoSubmit !== 'boolean') settings.autoSubmit = false;
 } catch {
-  // First run
+  // First run: no settings file yet. Bootstrap to a login-free service.
+  settings.activeService = BOOTSTRAP_SERVICE;
 }
 
 // Sanitize a stored prompt library. On first run (no array) migrate the legacy
@@ -1777,6 +1788,16 @@ ipcMain.handle('set-semantic-enabled', (_e, on) => {
   return settings.semanticEnabled;
 });
 
+// ---------- IPC: Home auto-submit toggle ----------
+
+ipcMain.handle('get-auto-submit', () => settings.autoSubmit === true);
+
+ipcMain.handle('set-auto-submit', (_e, on) => {
+  settings.autoSubmit = Boolean(on);
+  saveSettings();
+  return settings.autoSubmit;
+});
+
 ipcMain.handle('get-semantic-rerank-alpha', () => (
   typeof settings.semanticRerankAlpha === 'number' ? settings.semanticRerankAlpha : 0.5
 ));
@@ -2415,21 +2436,50 @@ ipcMain.handle('apply-edits-from-text', async (_e, payload) => {
 // keypress synthesis or touching the system clipboard; (2) the JS `execCommand`
 // fallback, which is also what keeps the test stub (no `insertText`) working.
 const COMPOSER_CANDIDATES =
-  'textarea, input[type="text"], [contenteditable="true"], [role="textbox"]';
+  'textarea, input[type="text"], [contenteditable="true"], [role="textbox"], .ql-editor';
+
+// Injected verbatim into every composer script below. `__deepQueryAll` walks
+// light DOM *and* shadow roots: several services (notably Gemini's
+// <rich-textarea> web component) keep the real editable inside a shadow root,
+// where a plain `document.querySelectorAll` cannot see it. `__composerCandidates`
+// applies the same editability/visibility filter every caller needs.
+const DEEP_QUERY_HELPERS = `
+  const __isEditable = (el) => {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT' && el.type === 'text') return true;
+    return el.isContentEditable === true;
+  };
+  const __isVisible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
+  const __deepQueryAll = (selector) => {
+    const out = [];
+    const roots = [document];
+    const seen = new Set();
+    while (roots.length) {
+      const root = roots.pop();
+      if (!root || seen.has(root)) continue;
+      seen.add(root);
+      try {
+        for (const el of root.querySelectorAll(selector)) out.push(el);
+      } catch {}
+      let all = [];
+      try { all = root.querySelectorAll('*'); } catch {}
+      for (const el of all) {
+        if (el.shadowRoot && !seen.has(el.shadowRoot)) roots.push(el.shadowRoot);
+      }
+    }
+    return out;
+  };
+  const __composerCandidates = () => __deepQueryAll(${JSON.stringify(COMPOSER_CANDIDATES)})
+    .filter((el) => __isEditable(el) && __isVisible(el));
+`;
 
 function buildInsertIntoChatScript(text) {
   const serialized = JSON.stringify(text);
   return `(() => {
     const text = ${serialized};
-    const isEditable = (el) => {
-      if (!el) return false;
-      if (el.tagName === 'TEXTAREA') return true;
-      if (el.tagName === 'INPUT' && el.type === 'text') return true;
-      return el.isContentEditable;
-    };
-    const candidates = Array.from(document.querySelectorAll(
-      '${COMPOSER_CANDIDATES}'
-    )).filter((el) => isEditable(el) && el.offsetParent !== null);
+    ${DEEP_QUERY_HELPERS}
+    const candidates = __composerCandidates();
     if (candidates.length === 0) return { ok: false, error: 'No chat input found' };
     const el = candidates[candidates.length - 1];
     el.focus();
@@ -2459,29 +2509,26 @@ function buildInsertIntoChatScript(text) {
 // subsequent native insert has a target. Focus can lag by a microtask in some
 // SPAs, so we yield once before letting the caller type.
 const FOCUS_COMPOSER_JS = `(() => {
-  const isEditable = (el) => {
-    if (!el) return false;
-    if (el.tagName === 'TEXTAREA') return true;
-    if (el.tagName === 'INPUT' && el.type === 'text') return true;
-    return el.isContentEditable;
-  };
-  const candidates = Array.from(document.querySelectorAll(
-    '${COMPOSER_CANDIDATES}'
-  )).filter((el) => isEditable(el) && el.offsetParent !== null);
+  ${DEEP_QUERY_HELPERS}
+  const candidates = __composerCandidates();
   if (candidates.length === 0) return false;
   const el = candidates[candidates.length - 1];
   el.focus();
   if (typeof el.setSelectionRange === 'function') {
     const n = (el.value || '').length;
     try { el.setSelectionRange(n, n); } catch {}
-  } else if (document.activeElement === el) {
+  } else {
     const sel = window.getSelection();
     const range = document.createRange();
     range.selectNodeContents(el);
     range.collapse(false);
     if (sel) { sel.removeAllRanges(); sel.addRange(range); }
   }
-  return document.activeElement === el;
+  // A shadow-DOM editable reports the *host* via document.activeElement;
+  // compare against the element's own root so focus is detected correctly.
+  const root = el.getRootNode();
+  const active = (root && root.activeElement) ? root.activeElement : document.activeElement;
+  return active === el;
 })()`;
 
 // Collapse whitespace/zero-widths so an editor that rewrites newlines or
@@ -2505,15 +2552,8 @@ async function composerContainsText(wc, text) {
       .replace(/[\\u200B-\\u200D\\uFEFF]/g, '')
       .replace(/\\s+/g, ' ')
       .trim();
-    const isEditable = (el) => {
-      if (!el) return false;
-      if (el.tagName === 'TEXTAREA') return true;
-      if (el.tagName === 'INPUT' && el.type === 'text') return true;
-      return el.isContentEditable;
-    };
-    const candidates = Array.from(document.querySelectorAll(
-      '${COMPOSER_CANDIDATES}'
-    )).filter((el) => isEditable(el) && el.offsetParent !== null);
+    ${DEEP_QUERY_HELPERS}
+    const candidates = __composerCandidates();
     if (candidates.length === 0) return false;
     const el = candidates[candidates.length - 1];
     const raw = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
@@ -2574,15 +2614,8 @@ async function insertIntoWc(wc, text, { skipIfPresent = false } = {}) {
 // True once a visible, editable composer exists in the page. Mirrors the input
 // detection used by the insertion script.
 const COMPOSER_READY_JS = `(() => {
-  const isEditable = (el) => {
-    if (!el) return false;
-    if (el.tagName === 'TEXTAREA') return true;
-    if (el.tagName === 'INPUT' && el.type === 'text') return true;
-    return el.isContentEditable;
-  };
-  return Array.from(document.querySelectorAll(
-    'textarea, input[type="text"], [contenteditable="true"], [role="textbox"]'
-  )).some((el) => isEditable(el) && el.offsetParent !== null);
+  ${DEEP_QUERY_HELPERS}
+  return __composerCandidates().length > 0;
 })()`;
 
 // Poll until the freshly-opened tab has a usable composer, then (for services
@@ -2649,6 +2682,65 @@ async function submitPromptInsert(wc, service, text, timeoutMs = 8000) {
   }
   if (inserted.ok) return { ok: true, method: inserted.method };
   return { ok: false, error: 'Prompt did not stick in the chat composer' };
+}
+
+// Confirm a synthetic send landed by watching for the composer to stop holding
+// `text`. Returns true when the text is gone (or the page cannot be inspected,
+// e.g. the test stub), false on timeout so the caller can fall back to prefill.
+async function waitForComposerCleared(wc, text, timeoutMs = 2500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const present = await composerContainsText(wc, text);
+    if (present !== true) return true; // gone, or unverifiable
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return false;
+}
+
+// Fire the service composer's send action after a successful insert. Ordered:
+// (1) an adapter's explicit submit hook; (2) a per-service shortcut override;
+// (3) the default Return key. Then confirm the composer cleared; if it did not,
+// report failure so the caller leaves the text in place for a manual send.
+async function autoSubmitComposer(wc, service, text) {
+  if (!wc || (wc.isDestroyed && wc.isDestroyed())) {
+    return { ok: false, error: 'Chat view not available' };
+  }
+  // Let the SPA commit the injected text into its own state first.
+  await new Promise((r) => setTimeout(r, 150));
+
+  const adapter = getAdapter(service);
+  if (adapter && typeof adapter.submit === 'function') {
+    try {
+      const r = await adapter.submit(wc);
+      if (r && r.ok) {
+        const cleared = await waitForComposerCleared(wc, text);
+        return cleared
+          ? { ok: true }
+          : { ok: false, error: 'Composer still holds the prompt' };
+      }
+      if (r && r.error) return { ok: false, error: r.error };
+    } catch {
+      // Fall through to the generic key path.
+    }
+  }
+
+  if (typeof wc.sendInputEvent !== 'function') {
+    return { ok: false, error: 'auto-submit unsupported' };
+  }
+  if (typeof wc.focus === 'function') {
+    try { wc.focus(); } catch {}
+  }
+  const key = submitShortcut(service) || { keyCode: 'Return' };
+  try {
+    wc.sendInputEvent({ type: 'keyDown', ...key });
+    wc.sendInputEvent({ type: 'keyUp', ...key });
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+  const cleared = await waitForComposerCleared(wc, text);
+  return cleared
+    ? { ok: true }
+    : { ok: false, error: 'Composer still holds the prompt' };
 }
 
 ipcMain.handle('insert-into-chat', async (_e, payload) => {
@@ -2946,11 +3038,34 @@ ipcMain.handle('submit-prompt', async (_e, payload = {}) => {
   if (!wc) return { ok: false, error: 'Chat view unavailable', tabs: tabsPayload() };
 
   const res = await submitPromptInsert(wc, service, combined);
+  if (!res || !res.ok) {
+    return {
+      ok: false,
+      service,
+      reason,
+      error: (res && res.error) || 'Insert failed',
+      tabs: tabsPayload(),
+    };
+  }
+
+  // Opt-in: also fire the service's send action. A failed auto-submit is not a
+  // hard error — the prompt is already sitting in the composer, so the user can
+  // send it manually.
+  let submitted = false;
+  let submitError = null;
+  if (settings.autoSubmit === true) {
+    const sub = await autoSubmitComposer(wc, service, combined);
+    submitted = Boolean(sub && sub.ok);
+    submitError = (sub && sub.error) || null;
+  }
+
   return {
-    ok: Boolean(res && res.ok),
+    ok: true,
     service,
     reason,
-    error: res && res.error,
+    submitted,
+    submitError,
+    error: submitted || !settings.autoSubmit ? undefined : submitError,
     tabs: tabsPayload(),
   };
 });

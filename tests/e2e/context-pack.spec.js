@@ -73,11 +73,11 @@ test.describe('context pack composer', () => {
     await seed();
 
     await ctx.window.click('#packBtn');
-    await ctx.window.click('#packOverlay .pack-preset[data-bytes="16384"]');
+    await ctx.window.click('#packOverlay .pack-preset[data-tokens="16000"]');
 
-    await expect(ctx.window.locator('#packBudgetValue')).toHaveText('16 KB');
-    await expect(ctx.window.locator('#packOverlay .pack-preset[data-bytes="16384"]')).toHaveClass(/active/);
-    await expect.poll(() => ctx.readSettings().contextPackBudget).toBe(16384);
+    await expect(ctx.window.locator('#packBudgetValue')).toHaveText('16k t');
+    await expect(ctx.window.locator('#packOverlay .pack-preset[data-tokens="16000"]')).toHaveClass(/active/);
+    await expect.poll(() => ctx.readSettings().contextPackBudget).toBe(16000 * 3.5);
   });
 
   test('promotes the current search query into the composer', async () => {
@@ -106,7 +106,7 @@ test.describe('context pack composer', () => {
     await expect(ctx.window.locator('#packOverlay')).toBeHidden();
   });
 
-  test('renders a readable, collapsible list with the first file expanded', async () => {
+  test('renders a readable, collapsible tree with metadata and the first file expanded', async () => {
     ctx = await launchApp();
     await seed();
 
@@ -122,10 +122,14 @@ test.describe('context pack composer', () => {
       await expect(sections.nth(1)).not.toHaveClass(/open/);
     }
 
-    // Its body is syntax-highlighted with line numbers.
-    await expect(sections.first().locator('.snippet-line').first()).toBeVisible();
     await expect(sections.first().locator('.pack-file-path')).toBeVisible();
     await expect(ctx.window.locator('#packCandidates')).toContainText('alpha.js');
+    // The tree is metadata only: source belongs to the right panes.
+    expect(await ctx.window.locator('#packCandidates .snippet-line').count()).toBe(0);
+
+    // The Pack pane holds the highlighted source.
+    await ctx.window.click('#packOverlay .pack-tab[data-view="pack"]');
+    await expect(ctx.window.locator('#packChosen .snippet-line').first()).toBeVisible();
   });
 
   test('toggles between the interactive list and the raw payload', async () => {
@@ -541,5 +545,91 @@ test.describe('context pack — instruction prompt', () => {
     await expect.poll(async () =>
       ctx.evalChat('deepseek', "document.querySelector('#composer').innerText || ''")
     ).toContain('JUST_A_PROMPT_9');
+  });
+});
+
+test.describe('context pack — two-pane layout', () => {
+  let ctx = null;
+  let ws = null;
+
+  test.afterEach(async () => {
+    if (ctx) await ctx.close();
+    ctx = null;
+    if (ws) {
+      try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
+      ws = null;
+    }
+  });
+
+  // A 40-line file whose hit sits at line 20, so the Evaluate viewer has
+  // neighbouring lines to load from disk above and below it.
+  async function buildDeep() {
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-panes-'));
+    const lines = [];
+    for (let i = 1; i <= 40; i++) {
+      lines.push(i === 20 ? 'export const needle = 20;' : `const filler${i} = ${i};`);
+    }
+    fs.writeFileSync(path.join(ws, 'deep.js'), lines.join('\n') + '\n');
+
+    ctx = await launchApp({ workspace: ws });
+    await ctx.setOpenDialog([ws]);
+    await ctx.window.evaluate(() => window.api.addWorkspace());
+    await ctx.waitForIndex(1);
+    await ctx.window.click('#packBtn');
+    await ctx.window.fill('#packQuery', 'needle');
+    await ctx.window.click('#packBuildBtn');
+    await expect(ctx.window.locator('#packCandidates .pack-candidate').first())
+      .toBeVisible({ timeout: 15000 });
+  }
+
+  test('Evaluate shows the hit, its neighbours, and why it matched', async () => {
+    await buildDeep();
+
+    // Evaluate is the default tab and the top hit is focused automatically.
+    await expect(ctx.window.locator('.pack-tab[data-view="evaluate"]')).toHaveClass(/active/);
+    await expect(ctx.window.locator('#packBody .pack-eval-head')).toContainText('deep.js');
+    await expect(ctx.window.locator('#packBody .pack-why')).toContainText('why this hit');
+    await expect(ctx.window.locator('#packEvalCode')).toContainText('export const needle = 20;');
+    await expect(ctx.window.locator('#packEvalCode .pack-eval-line.hit').first()).toBeVisible();
+    // Context lines outside the hit are read from disk around it.
+    await expect(ctx.window.locator('#packEvalCode .pack-eval-line:not(.hit)').first()).toBeVisible();
+  });
+
+  test('the Pack tab lists the chosen source and chips', async () => {
+    await buildDeep();
+
+    await ctx.window.click('.pack-tab[data-view="pack"]');
+    await expect(ctx.window.locator('.pack-tab[data-view="pack"]')).toHaveClass(/active/);
+    await expect(ctx.window.locator('#packChosen .snippet-line').first()).toBeVisible();
+    await expect(ctx.window.locator('#packChosen')).toContainText('needle');
+    await expect(ctx.window.locator('#packBody .pack-chip').first()).toBeVisible();
+  });
+
+  test('signature-only trims the Evaluate view', async () => {
+    await buildDeep();
+
+    const sig = ctx.window.locator('#packBody .pack-eval-ctl label', { hasText: 'signature only' });
+    await sig.locator('input').check();
+    // The view collapses to the signature line plus an ellipsis (payload unchanged).
+    await expect(ctx.window.locator('#packEvalCode .pack-eval-line')).toHaveCount(2);
+    await expect(ctx.window.locator('#packEvalCode')).toContainText('...');
+  });
+
+  test('ticking a hit from the tree keeps it in the pack', async () => {
+    ctx = await launchApp();
+    await ctx.setOpenDialog([ctx.workspace]);
+    await ctx.window.evaluate(() => window.api.addWorkspace());
+    await ctx.waitForIndex(3);
+
+    await ctx.window.click('#packBtn');
+    await ctx.window.fill('#packQuery', 'needle');
+    await ctx.window.click('#packBuildBtn');
+    const row = ctx.window.locator('#packCandidates .pack-candidate').first();
+    await expect(row).toBeVisible({ timeout: 15000 });
+
+    const cb = row.locator('input[type="checkbox"]');
+    if (await cb.isChecked()) await cb.uncheck();
+    await cb.check();
+    await expect(ctx.window.locator('#packTabBadge')).not.toHaveText('0 · 0t');
   });
 });
