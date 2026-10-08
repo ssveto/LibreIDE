@@ -3,8 +3,10 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { launchMain } from './helpers/harness.mjs';
 import { makeWorkspace, rm } from './helpers/fixtures.mjs';
 
-// All commands here are local shell builtins/utilities (`printf`, `sleep`). No
-// network access, no chat services: the harness boots main.js with LIBREIDE_TEST=1.
+// The terminal is a real PTY-backed shell in production, but the native
+// `node-pty` addon is built for the Electron ABI, so the harness points
+// `LIBREIDE_PTY` at tests/ipc/helpers/ptyStub.cjs. All assertions here are about
+// the wiring (start/input/resize/restart), not the shell itself.
 let app = null;
 let ws = null;
 
@@ -21,19 +23,10 @@ async function boot() {
   return app;
 }
 
-async function waitFor(predicate, timeout = 5000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  return false;
-}
-
-function terminalOutput() {
+function channelData(channel) {
   return app.state.sentChannels
-    .filter((c) => c.ch === 'terminal-output')
-    .map((c) => c.args[0].data)
+    .filter((c) => c.ch === channel)
+    .map((c) => c.args[0] && c.args[0].data)
     .join('');
 }
 
@@ -42,6 +35,7 @@ afterEach(() => {
   app = null;
   if (ws) rm(ws);
   ws = null;
+  if (globalThis.__libreidePtyProcs) globalThis.__libreidePtyProcs.length = 0;
 });
 
 describe('IPC: terminal state', () => {
@@ -69,51 +63,68 @@ describe('IPC: terminal state', () => {
   });
 });
 
-describe('IPC: terminal-run', () => {
-  it('streams stdout and reports the exit code', async () => {
+describe('IPC: terminal session', () => {
+  it('auto-starts a shell when the panel opens', async () => {
     await boot();
-    const result = await app.invoke('terminal-run', { command: 'printf hello' });
-    expect(result).toMatchObject({ ok: true, cwd: ws });
+    await app.invoke('terminal-set-open', true);
+    const state = await app.invoke('terminal-get-state');
+    expect(state.running).toBe(true);
+    expect(state.pid).toBeGreaterThan(0);
+    expect(state.cwd).toBe(ws);
+  });
 
-    expect(await waitFor(() =>
-      app.state.sentChannels.some((c) => c.ch === 'terminal-exit')
-    )).toBe(true);
+  it('pipes input into the PTY and streams output back', async () => {
+    await boot();
+    await app.invoke('terminal-set-open', true);
+    await app.send('terminal-input', { data: 'printf hi\n' });
+    expect(channelData('terminal-data')).toContain('printf hi\n');
+  });
 
-    expect(terminalOutput()).toContain('hello');
+  it('accepts a fitted grid size without dropping the session', async () => {
+    await boot();
+    await app.invoke('terminal-set-open', true);
+    await app.send('terminal-resize', { cols: 120, rows: 40 });
+    const state = await app.invoke('terminal-get-state');
+    expect(state.running).toBe(true);
+  });
+
+  it('keeps the shell alive when the panel is closed', async () => {
+    await boot();
+    await app.invoke('terminal-set-open', true);
+    const pid = (await app.invoke('terminal-get-state')).pid;
+    await app.invoke('terminal-set-open', false);
+    const state = await app.invoke('terminal-get-state');
+    expect(state.open).toBe(false);
+    expect(state.running).toBe(true);
+    expect(state.pid).toBe(pid);
+  });
+
+  it('restart replaces the shell', async () => {
+    await boot();
+    await app.invoke('terminal-set-open', true);
+    const first = (await app.invoke('terminal-get-state')).pid;
+
+    const result = await app.invoke('terminal-restart');
+    expect(result.ok).toBe(true);
+    const state = await app.invoke('terminal-get-state');
+    expect(state.running).toBe(true);
+    expect(state.pid).not.toBe(first);
+    // Restarting is deliberate: it must not surface as a shell exit.
+    expect(app.state.sentChannels.some((c) => c.ch === 'terminal-exit')).toBe(false);
+  });
+
+  it('reports shell exit and clears running', async () => {
+    await boot();
+    await app.invoke('terminal-set-open', true);
+    const proc = globalThis.__libreidePtyProcs.at(-1);
+    expect(proc).toBeTruthy();
+
+    proc._exit({ exitCode: 3, signal: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const state = await app.invoke('terminal-get-state');
+    expect(state.running).toBe(false);
     const exit = app.state.sentChannels.find((c) => c.ch === 'terminal-exit');
-    expect(exit.args[0]).toMatchObject({ code: 0 });
-  });
-
-  it('rejects a second command while one is running', async () => {
-    await boot();
-    const first = await app.invoke('terminal-run', { command: 'sleep 5' });
-    expect(first.ok).toBe(true);
-
-    const second = await app.invoke('terminal-run', { command: 'printf nope' });
-    expect(second).toMatchObject({ ok: false });
-    expect(second.error).toMatch(/already running/i);
-
-    await app.invoke('terminal-kill');
-  });
-
-  it('kills a running command', async () => {
-    await boot();
-    const first = await app.invoke('terminal-run', { command: 'sleep 30' });
-    expect(first.ok).toBe(true);
-    await new Promise((r) => setTimeout(r, 150));
-
-    expect(await app.invoke('terminal-kill')).toBe(true);
-    expect(await waitFor(() =>
-      app.state.sentChannels.some((c) => c.ch === 'terminal-exit')
-    )).toBe(true);
-
-    const exit = app.state.sentChannels.find((c) => c.ch === 'terminal-exit');
-    expect(exit.args[0].signal).toBe('SIGTERM');
-  });
-
-  it('rejects an empty command', async () => {
-    await boot();
-    const result = await app.invoke('terminal-run', { command: '   ' });
-    expect(result).toMatchObject({ ok: false });
+    expect(exit.args[0]).toMatchObject({ exitCode: 3 });
   });
 });

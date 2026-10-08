@@ -28,21 +28,15 @@
 
   // ---------- Home page refs ----------
   const homePage = document.getElementById('homePage');
-  const homePrompt = document.getElementById('homePrompt');
-  const homeModel = document.getElementById('homeModel');
-  const homeRouteReason = document.getElementById('homeRouteReason');
-  const homePromptSelect = document.getElementById('homePromptSelect');
-  const homeStatus = document.getElementById('homeStatus');
-  const homeSubmitBtn = document.getElementById('homeSubmitBtn');
+  const homeServices = document.getElementById('homeServices');
   const homeContextBtn = document.getElementById('homeContextBtn');
-  const homeAutoSubmit = document.getElementById('homeAutoSubmit');
+  const homeSearchBtn = document.getElementById('homeSearchBtn');
+  const homeIdeBtn = document.getElementById('homeIdeBtn');
+  const homeTerminalBtn = document.getElementById('homeTerminalBtn');
   const homeRecents = document.getElementById('homeRecents');
   const homeRecentsList = document.getElementById('homeRecentsList');
   const homeRecentsToggle = document.getElementById('homeRecentsToggle');
   let homeRecentsCollapsed = false;
-  // Once the user picks a model on Home, stop auto-following the last-used
-  // service so their choice is not clobbered when they return from a chat tab.
-  let homeModelTouched = false;
 
   // ---------- Sources tree / indexed files state ----------
   const indexFileList = document.getElementById('indexFileList');
@@ -50,6 +44,34 @@
   const sourceFiles = new Map();   // sourcePath -> file records from list-source-files
   const expandedSources = new Set();
   const expandedDirs = new Set();  // `${sourcePath}\0${relDir}`
+
+  // ---------- IDE (Files & editor) state ----------
+  // Persisted to localStorage so leaving the view (or the app) and returning
+  // restores the explorer expansion, the open file, the cursor/scroll position,
+  // the splitter width, and the quick-open query. Unsaved buffers are kept in
+  // memory while the view stays mounted and (within a size cap) drafted to
+  // localStorage so an in-progress edit survives a restart too.
+  const IDE_STATE_KEY = 'libreide.ide.state.v1';
+  const IDE_DRAFT_KEY = 'libreide.ide.draft.v1';
+  const IDE_DRAFT_MAX = 512 * 1024;   // chars; larger buffers are session-only
+  const ideExpandedSources = new Set();
+  const ideExpandedDirs = new Set();  // `${sourcePath}\0${relDir}`
+  const ideFilesCache = new Map();
+  let ideOpen = false;
+  let ideTabs = [];              // [{ path, container, view, dirty, cursor }]
+  let ideActivePath = null;      // path of the active tab
+  let idePath = null;            // active tab path (mirror for find/save/routing)
+  let ideCursor = { line: 1, col: 1 };
+  let ideDirtyFlag = false;      // active tab dirty (mirror)
+  let ideRestoreTabs = [];       // [{ path, cursor, scroll }] restored from storage
+  let ideRestoreActive = null;
+  let ideTreeScroll = 0;
+  let ideSplitW = 320;
+  let ideMessage = '';
+  let ideMessageError = false;
+  let ideMessageTimer = null;
+  let idePersistTimer = null;
+  let ideTreeRefreshTimer = null;
 
   // ---------- Edit workspace refs ----------
   const editPanelBtn      = document.getElementById('editPanelBtn');
@@ -99,17 +121,30 @@
   const editorDirty    = document.getElementById('editorDirty');
   const editorSaveBtn  = document.getElementById('editorSaveBtn');
   const editorSearchBtn = document.getElementById('editorSearchBtn');
-  const editorPopoutBtn = document.getElementById('editorPopoutBtn');
   const closeEditorBtn = document.getElementById('closeEditorBtn');
   const editorStatus   = document.getElementById('editorStatus');
   const editorContainer = document.getElementById('editor-container');
   let editorView = null;
   let editorPath = null;
   let editorDirtyFlag = false;
-  let editorDetached = false;
-  // Buffer pushed to the popout at capture time; lets the ack handler detect
-  // (and reconcile) edits typed while the popout window was mounting.
-  let popoutSentState = null;
+
+  // ---------- IDE (Files & editor) refs ----------
+  const ideBtn          = document.getElementById('ideBtn');
+  const idePanel        = document.getElementById('idePanel');
+  const closeIdeBtn     = document.getElementById('closeIdeBtn');
+  const ideMain         = document.getElementById('ideMain');
+  const ideTree         = document.getElementById('ideTree');
+  const ideSplit        = document.getElementById('ideSplit');
+  const ideQuickOpen    = document.getElementById('ideQuickOpen');
+  const ideQuickResults = document.getElementById('ideQuickResults');
+  const ideFileName     = document.getElementById('ideFileName');
+  const ideDirty        = document.getElementById('ideDirty');
+  const ideSearchBtn    = document.getElementById('ideSearchBtn');
+  const ideSaveBtn      = document.getElementById('ideSaveBtn');
+  const ideEditorContainer = document.getElementById('ideEditorContainer');
+  const ideStatus       = document.getElementById('ideStatus');
+  const ideTabsEl       = document.getElementById('ideTabs');
+  let ideView           = null;   // active tab's view (kept for find/save/routing)
 
   // ---------- Side panel (Search / Editor) ----------
   const SIDE_PANEL_MIN = 280;
@@ -316,16 +351,7 @@
     if (shouldShow === homeVisible) return;
     homeVisible = shouldShow;
     if (homePage) homePage.classList.toggle('hidden', !shouldShow);
-    if (shouldShow) {
-      refreshHomePrompts();
-      refreshHomeRecents();
-      loadAutoSubmitSetting();
-      applyDefaultHomeService();
-      setTimeout(() => {
-        if (homePrompt) homePrompt.focus();
-        growHomePrompt();
-      }, 0);
-    }
+    if (shouldShow) refreshHomeRecents();
   }
 
   async function openHome() {
@@ -393,65 +419,23 @@
     });
   }
 
-  // ---------- Home composer (prompt + model chooser + recents) ----------
+  // ---------- Home launcher (service grid + recents) ----------
 
-  function setHomeStatus(message, kind = '') {
-    if (!homeStatus) return;
-    homeStatus.textContent = message || '';
-    homeStatus.className = 'home-status' + (kind ? ' ' + kind : '');
-  }
-
-  // Auto-grow the Home prompt like web chat UIs: grow with content up to a cap,
-  // then scroll. Height must be reset first so it can shrink again.
-  function growHomePrompt() {
-    if (!homePrompt) return;
-    homePrompt.style.height = 'auto';
-    homePrompt.style.height = Math.min(homePrompt.scrollHeight, 160) + 'px';
-  }
-
-  function initHomeModelOptions() {
-    if (!homeModel) return;
-    homeModel.replaceChildren();
+  // A static grid: one button per configured service. Clicking opens (or
+  // focuses) that service's chat tab. No usage tracking or ordering state.
+  function renderHomeServices() {
+    if (!homeServices) return;
+    homeServices.replaceChildren();
     for (const service of serviceOrder) {
-      const opt = document.createElement('option');
-      opt.value = service;
-      opt.textContent = SERVICE_LABELS[service] || service;
-      homeModel.appendChild(opt);
+      const label = SERVICE_LABELS[service] || service;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'home-service-btn';
+      btn.textContent = label;
+      btn.title = `Open ${label}`;
+      btn.addEventListener('click', () => openServiceTab(service));
+      homeServices.appendChild(btn);
     }
-    const auto = document.createElement('option');
-    auto.value = 'auto';
-    auto.textContent = 'Auto — route for me';
-    homeModel.appendChild(auto);
-    // Default to the last used service; only fall back to auto-routing when it
-    // is unknown. Avoids making the user re-pick on every launch.
-    homeModel.value = serviceOrder[0] || 'auto';
-    applyDefaultHomeService();
-  }
-
-  // Prefer the service the user last used. Kept async and non-fatal so a failed
-  // settings read never blocks the launcher.
-  async function applyDefaultHomeService() {
-    if (!homeModel || homeModelTouched) return;
-    try {
-      const active = await api.getActiveServiceSetting();
-      if (active && serviceOrder.includes(active)) homeModel.value = active;
-    } catch {}
-  }
-
-  async function updateHomeRouteReason() {
-    if (!homeRouteReason) return;
-    if (!homeModel || homeModel.value !== 'auto') {
-      homeRouteReason.textContent = '';
-      return;
-    }
-    const prompt = homePrompt ? homePrompt.value.trim() : '';
-    try {
-      const res = await api.routePrompt({ prompt });
-      if (res && res.ok) {
-        homeRouteReason.textContent =
-          `→ ${SERVICE_LABELS[res.service] || res.service} · ${res.reason}`;
-      }
-    } catch {}
   }
 
   // Recent conversations, sourced from the shared tab history (the same list the
@@ -499,125 +483,30 @@
     renderHomeRecents();
   }
 
-  async function loadAutoSubmitSetting() {
-    if (!homeAutoSubmit) return;
-    try { homeAutoSubmit.checked = await api.getAutoSubmit(); } catch {}
-  }
-
-  async function refreshHomePrompts() {
-    if (!homePromptSelect) return;
-    let general = [];
-    let pack = [];
-    try {
-      const [g, p] = await Promise.all([
-        api.listPrompts('general'),
-        api.listPrompts('pack'),
-      ]);
-      general = (g && g.prompts) || [];
-      pack = (p && p.prompts) || [];
-    } catch {}
-    homePromptSelect.replaceChildren();
-    const ph = document.createElement('option');
-    ph.value = '';
-    ph.textContent = 'Prompt presets…';
-    homePromptSelect.appendChild(ph);
-    const addGroup = (label, prompts) => {
-      if (!prompts.length) return;
-      const group = document.createElement('optgroup');
-      group.label = label;
-      for (const p of prompts) {
-        const opt = document.createElement('option');
-        opt.value = p.id;
-        opt.textContent = p.name;
-        opt.dataset.text = p.text || '';
-        group.appendChild(opt);
-      }
-      homePromptSelect.appendChild(group);
-    };
-    addGroup('General', general);
-    addGroup('Context pack', pack);
-    homePromptSelect.selectedIndex = 0;
-  }
-
-  async function submitHome() {
-    const prompt = homePrompt ? homePrompt.value.trim() : '';
-    if (!prompt) {
-      setHomeStatus('Type a prompt first', 'error');
-      return;
-    }
-    const service = homeModel ? homeModel.value : 'auto';
-    setHomeStatus('Opening…');
-    if (homeSubmitBtn) homeSubmitBtn.disabled = true;
-    try {
-      const res = await api.submitPrompt({ service, prompt });
-      if (!res || !res.ok) {
-        setHomeStatus((res && res.error) || 'Send failed', 'error');
-        return;
-      }
-      const label = SERVICE_LABELS[res.service] || res.service;
-      const why = res.reason ? ` (${res.reason})` : '';
-      // Keep the draft so it can be sent to another model without retyping.
-      if (res.submitted) {
-        setHomeStatus(`Sent to ${label}${why}`);
-      } else if (res.submitError) {
-        setHomeStatus(`Ready in ${label}${why} — press Enter to send`);
-      } else {
-        setHomeStatus(`Sent to ${label}${why} — pick another model to send again`);
-      }
-      await refreshHomeRecents();
-      await refreshTabs();
-    } catch (err) {
-      setHomeStatus('Send failed: ' + (err.message || 'unknown'), 'error');
-    } finally {
-      if (homeSubmitBtn) homeSubmitBtn.disabled = false;
-    }
-  }
-
-  if (homeSubmitBtn) homeSubmitBtn.addEventListener('click', submitHome);
   if (homeContextBtn) {
     // One source of truth for context: the toolbar's pack overlay.
     homeContextBtn.addEventListener('click', () => openPackOverlay(''));
   }
-  if (homeAutoSubmit) {
-    homeAutoSubmit.addEventListener('change', async () => {
-      try { await api.setAutoSubmit(homeAutoSubmit.checked); } catch {}
+  if (homeSearchBtn) {
+    // Reuse the toolbar's search action so there is one implementation.
+    homeSearchBtn.addEventListener('click', () => {
+      if (searchBtn) searchBtn.click();
     });
+  }
+  if (homeIdeBtn) {
+    // Reuse the toolbar's IDE toggle so there is one implementation.
+    homeIdeBtn.addEventListener('click', () => {
+      if (ideBtn) ideBtn.click();
+    });
+  }
+  if (homeTerminalBtn) {
+    // Reuse the toolbar's terminal toggle so there is one implementation.
+    homeTerminalBtn.addEventListener('click', () => api.toggleTerminal());
   }
   if (homeRecentsToggle) {
     homeRecentsToggle.addEventListener('click', () => {
       homeRecentsCollapsed = !homeRecentsCollapsed;
       renderHomeRecents();
-    });
-  }
-  if (homePrompt) {
-    homePrompt.addEventListener('input', () => {
-      updateHomeRouteReason();
-      growHomePrompt();
-    });
-    homePrompt.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault();
-        submitHome();
-      }
-    });
-  }
-  if (homeModel) {
-    homeModel.addEventListener('change', () => {
-      homeModelTouched = true;
-      updateHomeRouteReason();
-    });
-  }
-  if (homePromptSelect) {
-    homePromptSelect.addEventListener('change', () => {
-      const opt = homePromptSelect.selectedOptions[0];
-      const text = opt && opt.dataset ? opt.dataset.text : '';
-      if (text && homePrompt) {
-        homePrompt.value = text;
-        homePrompt.focus();
-        growHomePrompt();
-        updateHomeRouteReason();
-      }
-      homePromptSelect.selectedIndex = 0;
     });
   }
 
@@ -628,6 +517,7 @@
     if (packOverlayOpen) await closePackOverlay();
     if (editOverlayOpen) await closeEditOverlay();
     if (openPanel) await deactivatePanel(openPanel);
+    if (ideOpen) await closeIde();
     sourcesPanel.classList.remove('hidden');
     await api.setChatVisible(false);
     if (sourcesFilter) sourcesFilter.value = '';
@@ -931,6 +821,7 @@
       await closePackOverlay();
       if (packOverlayOpen) return;   // discard declined
     }
+    if (ideOpen) await closeIde();
     editOverlayOpen = true;
     editOverlay.classList.remove('hidden');
     clearResponseNotice();
@@ -1256,8 +1147,9 @@
   const joinPath = (base, rel) =>
     String(base || '').replace(/[\\/]+$/, '') + '/' + normalizeRel(rel);
 
-  function filterQuery() {
-    return (sourcesFilter ? sourcesFilter.value : '').trim().toLowerCase();
+  function filterQuery(el) {
+    const node = el || sourcesFilter;
+    return (node && node.value ? node.value : '').trim().toLowerCase();
   }
 
   function makeSpacer() {
@@ -1298,6 +1190,34 @@
     return btn;
   }
 
+  // Render a multi-root file tree into `container`, shared by the Sources modal
+  // (with per-file scope controls) and the IDE view (click-to-open only). `ctx`:
+  //   expandedSources / expandedDirs  Sets of source paths and `${src}\0${rel}`
+  //   filesCache                      Map sourcePath -> file records
+  //   filter                          lowercased query string
+  //   showScopeControls               render enable checkboxes / pin / remove
+  //   onOpenFile(path)                activate a file row
+  //   onToggleExpand()                re-render after expand/collapse
+  //   onScopeChange()                 re-render after enable/pin/remove
+  //   emptyText                       message when no sources are configured
+  async function renderSourceTree(container, sources, ctx) {
+    if (!container) return;
+    const scrollTop = container.scrollTop;
+    container.replaceChildren();
+    if (!sources || sources.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'tree-empty';
+      empty.textContent = ctx.emptyText || 'No folders yet.';
+      container.appendChild(empty);
+      container.scrollTop = scrollTop;
+      return;
+    }
+    for (const source of sources) {
+      container.appendChild(await renderSourceNode(source, ctx));
+    }
+    container.scrollTop = scrollTop;
+  }
+
   async function refreshSources() {
     if (!sourceTree) return;
     let sources = [];
@@ -1306,20 +1226,25 @@
     } catch {
       sources = [];
     }
-    sourceTree.replaceChildren();
-    if (sources.length === 0) {
-      const empty = document.createElement('li');
-      empty.className = 'tree-empty';
-      empty.textContent = 'No folders yet. Add one to index its files.';
-      sourceTree.appendChild(empty);
-      return;
-    }
-    for (const source of sources) {
-      sourceTree.appendChild(renderSourceNode(source));
-    }
+    await renderSourceTree(sourceTree, sources, {
+      expandedSources,
+      expandedDirs,
+      filesCache: sourceFiles,
+      filter: filterQuery(sourcesFilter),
+      showScopeControls: true,
+      onOpenFile: (p) => openFileFromSources(p),
+      onOpenInEditor: (p) => openFileFromSources(p),
+      onToggleExpand: () => refreshSources(),
+      onScopeChange: async () => {
+        await refreshSources();
+        await refreshIndexedFiles();
+        await refreshIndexStatus();
+      },
+      emptyText: 'No folders yet. Add one to index its files.',
+    });
   }
 
-  function renderSourceNode(source) {
+  async function renderSourceNode(source, ctx) {
     const li = document.createElement('li');
     li.className = 'source-tree-source';
 
@@ -1327,30 +1252,29 @@
     row.className = 'source-row source-row-source';
     if (source.enabled === false) row.classList.add('is-disabled');
 
-    const expanded = expandedSources.has(source.path);
+    const expanded = ctx.expandedSources.has(source.path);
     const toggle = async () => {
-      if (expandedSources.has(source.path)) expandedSources.delete(source.path);
-      else expandedSources.add(source.path);
-      await refreshSources();
+      if (ctx.expandedSources.has(source.path)) ctx.expandedSources.delete(source.path);
+      else ctx.expandedSources.add(source.path);
+      await ctx.onToggleExpand();
     };
     row.appendChild(makeExpander(toggle, expanded));
 
-    row.appendChild(makeCheckbox(source.enabled !== false, async (checked) => {
-      await api.setSourceEnabled(source.path, checked);
-      sourceFiles.delete(source.path);
-      await refreshSources();
-      await refreshIndexedFiles();
-      await refreshIndexStatus();
-    }));
+    if (ctx.showScopeControls) {
+      row.appendChild(makeCheckbox(source.enabled !== false, async (checked) => {
+        await api.setSourceEnabled(source.path, checked);
+        ctx.filesCache.delete(source.path);
+        await ctx.onScopeChange();
+      }));
+    }
 
     const name = document.createElement('span');
     name.className = 'source-name';
     name.textContent = source.label || sourceLabel(source.path);
     name.title = source.path;
-    name.addEventListener('click', toggle);
     row.appendChild(name);
 
-    if (source.enabled === false) {
+    if (ctx.showScopeControls && source.enabled === false) {
       const off = document.createElement('span');
       off.className = 'source-path';
       off.textContent = source.path;
@@ -1360,20 +1284,24 @@
     row.appendChild(makeSpacer());
     row.appendChild(makeCount(String(source.fileCount || 0)));
 
-    const remove = document.createElement('button');
-    remove.className = 'source-btn source-remove';
-    remove.title = 'Remove folder';
-    remove.textContent = '✕';
-    remove.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      await api.removeSource(source.path);
-      sourceFiles.delete(source.path);
-      expandedSources.delete(source.path);
-      await refreshSources();
-      await refreshIndexedFiles();
-      await refreshIndexStatus();
-    });
-    row.appendChild(remove);
+    if (ctx.showScopeControls) {
+      const remove = document.createElement('button');
+      remove.className = 'source-btn source-remove';
+      remove.title = 'Remove folder';
+      remove.textContent = '✕';
+      remove.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await api.removeSource(source.path);
+        ctx.filesCache.delete(source.path);
+        ctx.expandedSources.delete(source.path);
+        await ctx.onScopeChange();
+      });
+      row.appendChild(remove);
+    }
+
+    // Clicking anywhere on the folder line toggles it; the expander, scope
+    // checkbox, and remove button stop propagation so they never double-toggle.
+    row.addEventListener('click', toggle);
 
     li.appendChild(row);
 
@@ -1381,26 +1309,26 @@
     children.className = 'source-tree-children';
     li.appendChild(children);
 
-    if (expanded) renderSourceChildren(source, children);
+    if (expanded) await renderSourceChildren(source, children, ctx);
     return li;
   }
 
-  async function renderSourceChildren(source, container) {
-    let files = sourceFiles.get(source.path);
+  async function renderSourceChildren(source, container, ctx) {
+    let files = ctx.filesCache.get(source.path);
     if (!files) {
       try {
         files = await api.listSourceFiles(source.path);
       } catch {
         files = [];
       }
-      sourceFiles.set(source.path, files);
+      ctx.filesCache.set(source.path, files);
     }
-    const q = filterQuery();
+    const q = ctx.filter;
     const visible = q
       ? files.filter((f) => normalizeRel(f.relPath).toLowerCase().includes(q))
       : files;
     const entries = [];
-    flattenTree(buildTree(visible), '', 0, entries, source.path);
+    flattenTree(buildTree(visible), '', 0, entries, source.path, ctx.expandedDirs);
     container.replaceChildren();
     if (entries.length === 0) {
       const empty = document.createElement('li');
@@ -1411,8 +1339,8 @@
     }
     for (const entry of entries) {
       container.appendChild(entry.type === 'dir'
-        ? renderDirEntry(source, entry, files)
-        : renderFileEntry(source, entry));
+        ? renderDirEntry(source, entry, files, ctx)
+        : renderFileEntry(source, entry, ctx));
     }
   }
 
@@ -1434,13 +1362,13 @@
     return root;
   }
 
-  function flattenTree(node, relPrefix, depth, out, sourcePath) {
+  function flattenTree(node, relPrefix, depth, out, sourcePath, expandedSet) {
     const dirs = Array.from(node.dirs.values()).sort((a, b) => a.name.localeCompare(b.name));
     for (const dir of dirs) {
       const rel = relPrefix ? `${relPrefix}/${dir.name}` : dir.name;
       out.push({ type: 'dir', name: dir.name, rel, depth, sourcePath });
       const key = `${sourcePath}\0${rel}`;
-      if (expandedDirs.has(key)) flattenTree(dir, rel, depth + 1, out, sourcePath);
+      if (expandedSet.has(key)) flattenTree(dir, rel, depth + 1, out, sourcePath, expandedSet);
     }
     const files = node.files.slice().sort((a, b) => a.name.localeCompare(b.name));
     for (const f of files) {
@@ -1448,18 +1376,18 @@
     }
   }
 
-  function renderDirEntry(source, entry, allFiles) {
+  function renderDirEntry(source, entry, allFiles, ctx) {
     const row = document.createElement('div');
     row.className = 'source-row source-row-dir';
     if (source.enabled === false) row.classList.add('is-disabled');
     row.style.paddingLeft = `${8 + entry.depth * 14}px`;
 
     const key = `${source.path}\0${entry.rel}`;
-    const expanded = expandedDirs.has(key);
+    const expanded = ctx.expandedDirs.has(key);
     const toggle = async () => {
-      if (expandedDirs.has(key)) expandedDirs.delete(key);
-      else expandedDirs.add(key);
-      await refreshSources();
+      if (ctx.expandedDirs.has(key)) ctx.expandedDirs.delete(key);
+      else ctx.expandedDirs.add(key);
+      await ctx.onToggleExpand();
     };
     row.appendChild(makeExpander(toggle, expanded));
 
@@ -1472,27 +1400,32 @@
         if (f.enabled) enabled++;
       }
     }
-    const cb = makeCheckbox(total > 0 && enabled === total, async (checked) => {
-      await api.setPathEnabled(joinPath(source.path, entry.rel), checked);
-      sourceFiles.delete(source.path);
-      await refreshSources();
-      await refreshIndexedFiles();
-      await refreshIndexStatus();
-    });
-    cb.indeterminate = enabled > 0 && enabled < total;
-    row.appendChild(cb);
+
+    if (ctx.showScopeControls) {
+      const cb = makeCheckbox(total > 0 && enabled === total, async (checked) => {
+        await api.setPathEnabled(joinPath(source.path, entry.rel), checked);
+        ctx.filesCache.delete(source.path);
+        await ctx.onScopeChange();
+      });
+      cb.indeterminate = enabled > 0 && enabled < total;
+      row.appendChild(cb);
+    }
 
     const name = document.createElement('span');
     name.className = 'source-name';
     name.textContent = entry.name;
-    name.addEventListener('click', toggle);
     row.appendChild(name);
-    row.appendChild(makeSpacer());
-    row.appendChild(makeCount(`${enabled}/${total}`));
+    // Clicking anywhere on the folder line toggles it; the expander and the
+    // scope checkbox stop propagation so they never double-toggle.
+    row.addEventListener('click', toggle);
+    if (ctx.showScopeControls) {
+      row.appendChild(makeSpacer());
+      row.appendChild(makeCount(`${enabled}/${total}`));
+    }
     return row;
   }
 
-  function renderFileEntry(source, entry) {
+  function renderFileEntry(source, entry, ctx) {
     const f = entry.data;
     const row = document.createElement('div');
     row.className = 'source-row source-row-file';
@@ -1504,50 +1437,71 @@
     expander.className = 'source-expander placeholder';
     row.appendChild(expander);
 
-    row.appendChild(makeCheckbox(f.enabled !== false, async (checked) => {
-      await api.setPathEnabled(f.path, checked);
-      sourceFiles.delete(source.path);
-      await refreshSources();
-      await refreshIndexedFiles();
-      await refreshIndexStatus();
-    }));
+    if (ctx.showScopeControls) {
+      row.appendChild(makeCheckbox(f.enabled !== false, async (checked) => {
+        await api.setPathEnabled(f.path, checked);
+        ctx.filesCache.delete(source.path);
+        await ctx.onScopeChange();
+      }));
+    }
 
     const name = document.createElement('span');
     name.className = 'source-name';
     name.textContent = entry.name;
-    name.addEventListener('click', () => openFileFromSources(f.path));
-    row.appendChild(name);
-    row.appendChild(makeSpacer());
-    row.appendChild(makeCount(f.isText ? 'text' : 'file'));
-
-    const pin = document.createElement('button');
-    pin.className = 'source-btn source-star' + (f.pinned ? ' pinned' : '');
-    pin.title = f.pinned ? 'Unpin' : 'Pin';
-    pin.textContent = f.pinned ? '★' : '☆';
-    pin.addEventListener('click', async (e) => {
+    name.addEventListener('click', (e) => {
       e.stopPropagation();
-      await api.setFilePinned(f.path, !f.pinned);
-      sourceFiles.delete(source.path);
-      await refreshSources();
-      await refreshIndexedFiles();
+      ctx.onOpenFile(f.path);
     });
-    row.appendChild(pin);
+    row.appendChild(name);
 
+    if (ctx.showScopeControls) {
+      row.appendChild(makeSpacer());
+      row.appendChild(makeCount(f.isText ? 'text' : 'file'));
+
+      const pin = document.createElement('button');
+      pin.className = 'source-btn source-star' + (f.pinned ? ' pinned' : '');
+      pin.title = f.pinned ? 'Unpin' : 'Pin';
+      pin.textContent = f.pinned ? '★' : '☆';
+      pin.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await api.setFilePinned(f.path, !f.pinned);
+        ctx.filesCache.delete(source.path);
+        await ctx.onScopeChange();
+      });
+      row.appendChild(pin);
+    } else {
+      row.appendChild(makeSpacer());
+    }
+
+    // Every file gets an explicit "open in the side-panel code editor" action,
+    // matching the ⌨ button used by search results and the context-pack tree.
     const open = document.createElement('button');
     open.className = 'source-btn';
-    open.title = 'Open in editor';
-    open.textContent = '↗';
+    open.title = 'Open in code editor';
+    open.textContent = '⌨';
     open.addEventListener('click', (e) => {
       e.stopPropagation();
-      openFileFromSources(f.path);
+      (ctx.onOpenInEditor || ctx.onOpenFile)(f.path);
     });
     row.appendChild(open);
+
+    if (!ctx.showScopeControls) {
+      // IDE mode: clicking anywhere else on the row opens the file too.
+      row.addEventListener('click', () => ctx.onOpenFile(f.path));
+    }
     return row;
   }
 
   async function openFileFromSources(filePath) {
     await closeSources();
     openFileInEditor(filePath);
+  }
+
+  // Open a file in the side-panel code editor. The IDE view owns the editor
+  // surface while it is up, so step out of it first (its tabs/drafts persist).
+  async function openFileInSideEditor(filePath, line = 1) {
+    if (ideOpen) await closeIde();
+    await openFileInEditor(filePath, line);
   }
 
   // ---------- Index status ----------
@@ -1666,6 +1620,7 @@
         await refreshIndexedFiles();
         await refreshSources();
       }
+      if (ideOpen) scheduleIdeTreeRefresh();
     });
   }
 
@@ -1683,6 +1638,11 @@
       if (!el) continue;
       el.style.width = panelWidth + 'px';
       el.style.maxWidth = max + 'px';
+    }
+    // Let the Home page shrink to sit left of the docked panel instead of
+    // being covered by it.
+    if (document.body) {
+      document.body.style.setProperty('--side-panel-width', panelWidth + 'px');
     }
   }
 
@@ -1704,6 +1664,7 @@
     if (searchBtn) searchBtn.classList.toggle('active', name === 'search');
     if (editorBtn) editorBtn.classList.toggle('active', name === 'editor');
     await syncPanelWidth();
+    if (document.body) document.body.classList.add('side-panel-open');
     await api.setSidePanelVisible(true);
   }
 
@@ -1713,6 +1674,7 @@
     setPanelVisibleDom(name, false);
     if (searchBtn) searchBtn.classList.remove('active');
     if (editorBtn) editorBtn.classList.remove('active');
+    if (document.body) document.body.classList.remove('side-panel-open');
     await api.setSidePanelVisible(false);
   }
 
@@ -1754,6 +1716,7 @@
     if (editOverlayOpen) await closeEditOverlay();
     // Close the sources modal if it was open so the two never fight over layout.
     await closeSources();
+    if (ideOpen) await closeIde();
     // Reserve the right-hand strip; the chat view shrinks to make room.
     await activatePanel('search');
     setTimeout(() => { if (searchInput) searchInput.focus(); }, 0);
@@ -2182,7 +2145,11 @@
   let packPeekBack = null;    // view to restore after a peek-to-Pack
   let packPeekTimer = null;
   let packLastPeek = 0;
+  let packLastQuery = '';     // query the restored pack was built from ('' = no session)
+  let packTreeScroll = 0;     // tree/list scroll restored when reopening the composer
+  let packBodyScroll = 0;     // right-pane scroll restored when reopening the composer
   const packNeighborCache = new Map();  // path -> string[] (full file lines)
+  const packOpenFiles = new Set();      // group keys currently expanded in the tree/list
   const packExpand = { references: true, imports: true };
 
   // Keep in step with BYTES_PER_TOKEN in main/contextPack.js.
@@ -2598,7 +2565,7 @@
   // A collapsible file section. All declaration rows are built eagerly (cheap
   // metadata) so selection state is always correct; their code is filled on the
   // first open so a large pack never builds every highlighted block up front.
-  function makePackFileSection(group, ctx, defaultOpen, opts = {}) {
+  function makePackFileSection(group, ctx, open, opts = {}) {
     const li = document.createElement('li');
     li.className = 'pack-file pack-file-sec';
 
@@ -2628,11 +2595,6 @@
     count.className = 'pack-file-count';
     count.textContent = String(group.items.length);
     header.appendChild(count);
-
-    const ranges = document.createElement('span');
-    ranges.className = 'pack-file-ranges';
-    ranges.textContent = group.items.map((it) => packRangeLabel(it)).join(', ');
-    header.appendChild(ranges);
 
     if (typeof ctx.onOpenFile === 'function') {
       const openBtn = document.createElement('button');
@@ -2674,16 +2636,25 @@
       if (importsRow) importsRow.buildCode();
     };
 
-    const setOpen = (open) => {
-      li.classList.toggle('open', open);
-      disc.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (open) buildCodes();
+    const setOpen = (isOpen, persist) => {
+      li.classList.toggle('open', isOpen);
+      disc.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      if (isOpen) buildCodes();
+      if (persist && typeof ctx.onFileToggle === 'function') ctx.onFileToggle(group, isOpen);
     };
 
     disc.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      setOpen(!li.classList.contains('open'));
+      setOpen(!li.classList.contains('open'), true);
+    });
+
+    // Clicking anywhere on the file row (name, badge, …) toggles the section.
+    // The disclosure button and open button stop propagation; the include
+    // checkbox is ignored so ticking it never collapses the file.
+    header.addEventListener('click', (e) => {
+      if (e.target.closest('input, button')) return;
+      setOpen(!li.classList.contains('open'), true);
     });
 
     const sync = () => {
@@ -2708,7 +2679,7 @@
     });
 
     sync();
-    setOpen(defaultOpen);
+    setOpen(open, false);
 
     return { li, items: group.items, sync, setGroupIncluded };
   }
@@ -2791,7 +2762,7 @@
     };
 
     for (let gi = 0; gi < groups.length; gi++) {
-      sections.push(makePackFileSection(groups[gi], localCtx, gi === 0));
+      sections.push(makePackFileSection(groups[gi], localCtx, packOpenFiles.has(groups[gi].key)));
     }
     const root = makePackRootRow(items, sections, localCtx);
     rootRef.sync = root.sync;
@@ -2824,7 +2795,7 @@
     };
 
     for (let gi = 0; gi < groups.length; gi++) {
-      sections.push(makePackFileSection(groups[gi], localCtx, gi === 0, { compact: true }));
+      sections.push(makePackFileSection(groups[gi], localCtx, packOpenFiles.has(groups[gi].key), { compact: true }));
     }
     const root = makePackRootRow(items, sections, localCtx);
     rootRef.sync = root.sync;
@@ -2908,6 +2879,10 @@
         else packIncluded.delete(id);
       },
       onSelectionChange: () => { onPackSelectionChanged(); },
+      onFileToggle: (group, open) => {
+        if (open) packOpenFiles.add(group.key);
+        else packOpenFiles.delete(group.key);
+      },
       onOpenFile: (group) => openPackFileInEditor(group),
       onOpenItem: (it) => openPackItemInEditor(it),
       onWholeFile: (it) => toggleWholeFile(it),
@@ -2970,6 +2945,9 @@
     cancelPackPeek();
     packFocusId = it.id;
     packView = 'evaluate';
+    // Expand the focused row's file so the cursor never lands inside a collapsed
+    // section (row clicks, prev/next buttons, and keyboard nav all route here).
+    packOpenFiles.add(it.relPath || it.path);
     renderPackBody();
     // Keep the focused row visible + flagged in the tree.
     const treeScroll = packCandidates ? packCandidates.scrollTop : 0;
@@ -3117,20 +3095,6 @@
     container.appendChild(makePackChips(items, ctx));
   }
 
-  function synthPackWhy(it) {
-    const q = packQuery ? packQuery.value.trim() : '';
-    const parts = [];
-    if (it.kind === 'definition') parts.push(q ? `Defines “${q}”` : 'Definition');
-    else if (it.kind === 'reference') parts.push(q ? `Call site of “${q}”` : 'Call site');
-    else if (it.kind === 'import') parts.push('Reached through a relative import');
-    else if (it.kind === 'declaration') parts.push('Enclosing declaration of a match');
-    else parts.push('Context window around a match');
-    if (it.wordMatch) parts.push('exact word match');
-    if (Number(it.semanticScore) > 0) parts.push('semantic similarity');
-    if (Number(it.hitCount) > 1) parts.push(`${it.hitCount} hits merged`);
-    return parts.join(' · ');
-  }
-
   const EVAL_CONTEXT_LINES = 4;
 
   function appendEvalLine(code, ln, text, hit) {
@@ -3201,7 +3165,7 @@
     if (!it) {
       const empty = document.createElement('p');
       empty.className = 'pack-empty';
-      empty.textContent = 'Click a hit in the tree to evaluate it here — you get the hit, its neighbours, why it matched, and the other hits in the same file.';
+      empty.textContent = 'Click a hit in the tree to evaluate it here — you get the hit, its neighbours, and the other hits in the same file.';
       container.appendChild(empty);
       return;
     }
@@ -3226,17 +3190,6 @@
     rangeEl.textContent = `${packRangeLabel(it)} · ${packItemTokens(it)}t`;
     header.appendChild(rangeEl);
     container.appendChild(header);
-
-    const why = document.createElement('div');
-    why.className = 'pack-why';
-    const whyKey = document.createElement('span');
-    whyKey.className = 'pack-why-key';
-    whyKey.textContent = 'why this hit';
-    why.appendChild(whyKey);
-    const whyTxt = document.createElement('span');
-    whyTxt.textContent = synthPackWhy(it);
-    why.appendChild(whyTxt);
-    container.appendChild(why);
 
     const sibs = sortedPackItems()
       .filter((x) => x.relPath === it.relPath)
@@ -3424,8 +3377,10 @@
     packItemsById = new Map();
     packIncluded = new Set();
     packSignature = new Set();
+    packOpenFiles.clear();
     packFocusId = null;
     packView = 'evaluate';
+    packLastQuery = '';
     cancelPackPeek();
     renderPackCandidates();
     refreshPackPreview();
@@ -3472,13 +3427,21 @@
     packItemsById = new Map();
     packIncluded = new Set();
     packSignature = new Set();
+    packOpenFiles.clear();
     packNeighborCache.clear();
+    packLastQuery = q;
+    packTreeScroll = 0;
+    packBodyScroll = 0;
 
     const returned = res.items || [];
     for (const it of returned) {
       packItemsById.set(it.id, it);
       if (it.included) packIncluded.add(it.id);
     }
+
+    // Preserve the default of starting with the first file (render order) open.
+    const firstGroupKey = sortedPackItems().map((it) => it.relPath || it.path).find(Boolean);
+    if (firstGroupKey) packOpenFiles.add(firstGroupKey);
 
     // Open on the top hit so Evaluate has something to show.
     const first = returned.find((it) => it.included) || returned[0] || null;
@@ -3519,28 +3482,35 @@
       if (editOverlayOpen) return;   // discard declined
     }
     await closeSources();
+    if (ideOpen) await closeIde();
 
     packOverlayOpen = true;
     packOverlay.classList.remove('hidden');
     await api.setChatVisible(false);
 
-    // Always open in the interactive workspace, even if the last session ended
-    // on the Raw payload.
-    packViewMode = 'rendered';
-    if (packPreviewModes) {
-      packPreviewModes.querySelectorAll('.preview-mode-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.mode === 'rendered');
-      });
+    const incoming = query != null ? String(query).trim() : '';
+    const hasSession = packItemsById.size > 0 || Boolean(packLastQuery);
+    // A different query (e.g. from the Search panel) starts a new pack; otherwise
+    // reopening restores the last search, selection, and view.
+    const isNewSearch = Boolean(incoming) && incoming !== packLastQuery;
+
+    if (isNewSearch) {
+      packItemsById = new Map();
+      packIncluded = new Set();
+      packSignature = new Set();
+      packOpenFiles.clear();
+      packNeighborCache.clear();
+      packFocusId = null;
+      packView = 'evaluate';
+      cancelPackPeek();
     }
 
-    // Start each modal session with an empty pack.
-    packItemsById = new Map();
-    packIncluded = new Set();
-    packSignature = new Set();
-    packNeighborCache.clear();
-    packFocusId = null;
-    packView = 'evaluate';
-    cancelPackPeek();
+    // Keep the Rendered/Raw buttons in step with the retained preview mode.
+    if (packPreviewModes) {
+      packPreviewModes.querySelectorAll('.preview-mode-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === packViewMode);
+      });
+    }
 
     try {
       const bytes = await api.getPackBudget();
@@ -3557,7 +3527,9 @@
       try { packRefine.checked = await api.getRefinePrompts(); } catch {}
     }
 
-    if (packQuery) packQuery.value = query != null ? String(query) : '';
+    if (packQuery) {
+      packQuery.value = isNewSearch ? incoming : (hasSession ? packLastQuery : '');
+    }
     try {
       const savedPrompt = await api.getPackPrompt();
       if (packPrompt) packPrompt.value = savedPrompt || '';
@@ -3568,8 +3540,14 @@
     setPackStatus('');
     await refreshSemanticBanner();
 
-    if (packQuery && packQuery.value.trim()) {
+    if (isNewSearch) {
       await runPack();
+    } else if (hasSession) {
+      // Restore the pack that was open when the composer was last closed.
+      renderPackCandidates();
+      await refreshPackPreview();
+      if (packCandidates) packCandidates.scrollTop = packTreeScroll;
+      if (packBody) packBody.scrollTop = packBodyScroll;
     } else {
       renderPackCandidates();
       await refreshPackPreview();
@@ -3581,6 +3559,9 @@
     if (!packOverlay || !packOverlayOpen) return;
     if (packPromptLibrary && !packPromptLibrary.confirmDiscard()) return;
     if (packPromptLibrary) packPromptLibrary.closeName();
+    // Remember where the user was so reopening restores the same view.
+    packTreeScroll = packCandidates ? packCandidates.scrollTop : 0;
+    packBodyScroll = packBody ? packBody.scrollTop : 0;
     packOverlayOpen = false;
     packOverlay.classList.add('hidden');
     await api.setChatVisible(true);
@@ -3836,8 +3817,10 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       escapeFromFind = Boolean(
-        editorPanel && !editorPanel.classList.contains('hidden') &&
-        editorContainer && editorContainer.querySelector('.cm-panels')
+        (editorPanel && !editorPanel.classList.contains('hidden') &&
+         editorContainer && editorContainer.querySelector('.cm-panels')) ||
+        (idePanel && !idePanel.classList.contains('hidden') &&
+         ideEditorContainer && ideEditorContainer.querySelector('.cm-panels'))
       );
     }
   }, true);
@@ -3852,6 +3835,7 @@
       else if (sourcesPanel && !sourcesPanel.classList.contains('hidden')) closeSources();
       else if (searchPanel && !searchPanel.classList.contains('hidden')) closeSearch();
       else if (editorPanel && !editorPanel.classList.contains('hidden')) closeEditor();
+      else if (ideOpen) closeIde();
     }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
       e.preventDefault();
@@ -3867,12 +3851,20 @@
         if (window.LibreIDEEditor && typeof window.LibreIDEEditor.toggleEditorSearch === 'function') {
           window.LibreIDEEditor.toggleEditorSearch(editorView);
         }
+      } else if (
+        ideOpen && ideView && ideEditorContainer && !ideEditorContainer.contains(e.target)
+      ) {
+        e.preventDefault();
+        toggleIdeSearch();
       }
     }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
       if (editorPanel && !editorPanel.classList.contains('hidden') && editorPath) {
         e.preventDefault();
         saveEditorFile();
+      } else if (ideOpen && idePath) {
+        e.preventDefault();
+        saveIdeFile();
       }
     }
   });
@@ -3883,6 +3875,7 @@
     sourcesBtn.addEventListener('click', () => {
       if (searchPanel && !searchPanel.classList.contains('hidden')) closeSearch();
       if (editorPanel && !editorPanel.classList.contains('hidden')) closeEditor();
+      if (ideOpen) closeIde();
     }, true);
   };
 
@@ -3937,20 +3930,7 @@
     return '';
   }
 
-  // Current buffer + viewport, used to hand the editor between the docked panel
-  // and the detached window without losing unsaved edits.
-  function captureEditorState() {
-    return {
-      path: editorPath,
-      content: getEditorValue(),
-      dirty: editorDirtyFlag,
-      cursor: { ...editorCursor },
-      scroll: editorView
-        ? { top: editorView.scrollDOM.scrollTop, left: editorView.scrollDOM.scrollLeft }
-        : { top: 0, left: 0 },
-    };
-  }
-
+  // Restore the cursor and viewport on the inline editor.
   function applyEditorCursorAndScroll(state) {
     if (!editorView) return;
     try {
@@ -4031,9 +4011,9 @@
   async function openFileInEditor(filePath, line = 1) {
     if (!filePath) return;
 
-    // While popped out, the detached window owns the editor: route there.
-    if (editorDetached) {
-      await api.editorOpenFile(filePath, line);
+    // While the IDE view is open it owns the editor surface: route there.
+    if (ideOpen) {
+      await openFileInIde(filePath, line);
       return;
     }
 
@@ -4056,26 +4036,6 @@
       dirty: false,
       cursor: { line: targetLine, col: 1 },
     });
-  }
-
-  // Pop the editor into its own OS window. The inline view is only unmounted
-  // after the window acks that it has mounted the buffer (two-phase handoff).
-  async function detachEditor() {
-    if (editorDetached) {
-      await api.focusEditorWindow();
-      return;
-    }
-    const sent = captureEditorState();
-    try {
-      const res = await api.editorPopout(sent);
-      if (!res || res.ok === false) {
-        setEditorMessage((res && res.error) || 'Could not open editor window', true);
-        return;
-      }
-      popoutSentState = sent;
-    } catch (err) {
-      setEditorMessage((err && err.message) || 'Could not open editor window', true);
-    }
   }
 
   async function saveEditorFile() {
@@ -4108,10 +4068,7 @@
 
   if (editorBtn) {
     editorBtn.addEventListener('click', () => {
-      if (editorDetached) {
-        api.focusEditorWindow();
-        return;
-      }
+      if (ideOpen) closeIde();
       if (editorPanel && editorPanel.classList.contains('hidden')) {
         activatePanel('editor');
       } else {
@@ -4120,21 +4077,16 @@
     });
   }
 
-  // Toolbar Terminal button. The floating pill lives inside the terminal's own
-  // native overlay view, which on some Wayland compositors doesn't receive
-  // clicks; the toolbar button lives in the base renderer and always does.
+  // Toolbar Terminal button: the only way to open/close the terminal panel,
+  // which overlays the bottom of the window as a native WebContentsView.
   if (terminalBtn) {
     terminalBtn.addEventListener('click', () => api.toggleTerminal());
   }
   if (api.onTerminalOpenChanged) {
     api.onTerminalOpenChanged((state) => {
-      if (terminalBtn) terminalBtn.classList.toggle('active', Boolean(state && state.open));
-    });
-  }
-  if (editorPopoutBtn) {
-    editorPopoutBtn.addEventListener('click', () => {
-      if (editorDetached) api.focusEditorWindow();
-      else detachEditor();
+      const open = Boolean(state && state.open);
+      if (terminalBtn) terminalBtn.classList.toggle('active', open);
+      if (homeTerminalBtn) homeTerminalBtn.classList.toggle('active', open);
     });
   }
   if (closeEditorBtn) closeEditorBtn.addEventListener('click', closeEditor);
@@ -4151,52 +4103,604 @@
     });
   }
 
-  // Detach handoff, phase 2: the window mounted the buffer, so it is now safe
-  // to drop the inline view and release the side-panel strip.
-  if (api.onEditorPopoutAck) {
-    api.onEditorPopoutAck(async () => {
-      if (editorDetached) return;
-      // Keystrokes typed between the capture and this ack must not die with
-      // the inline view: push the live buffer to the popout first.
-      const live = captureEditorState();
-      if (
-        popoutSentState &&
-        live.path === popoutSentState.path &&
-        live.content !== popoutSentState.content
-      ) {
-        try { await api.editorPopoutSync(live); } catch { /* popout gone */ }
+  // ---------- IDE view (Files & editor) ----------
+  //
+  // A full-window explorer + editor that opens over the chat, for when you want
+  // to browse and edit without the AI. Everything it shows is reused: the shared
+  // tree renderer for the explorer, the CodeMirror bundle for the editor, and the
+  // get-file-content / save-file IPC. The value-add here is *resume*: expanding
+  // folders, opening a file, the cursor/scroll position, the splitter width and
+  // the quick-open query are all persisted, and (within a size cap) so is an
+  // unsaved buffer, so leaving and returning lands you exactly where you left.
+
+  function loadIdeState() {
+    try {
+      const raw = localStorage.getItem(IDE_STATE_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      if (Array.isArray(s.expandedSources)) {
+        for (const p of s.expandedSources) if (typeof p === 'string') ideExpandedSources.add(p);
       }
-      popoutSentState = null;
-      if (editorView) { editorView.destroy(); editorView = null; }
-      editorDetached = true;
-      await deactivatePanel('editor');
+      if (Array.isArray(s.expandedDirs)) {
+        for (const k of s.expandedDirs) if (typeof k === 'string') ideExpandedDirs.add(k);
+      }
+      const normCursor = (c) => (c && Number.isFinite(Number(c.line))
+        ? { line: Math.max(1, Math.round(Number(c.line))), col: Math.max(1, Math.round(Number(c.col) || 1)) }
+        : { line: 1, col: 1 });
+      const normScroll = (sc) => (sc && Number.isFinite(Number(sc.top))
+        ? { top: Math.max(0, Number(sc.top) || 0), left: Math.max(0, Number(sc.left) || 0) }
+        : null);
+
+      if (Array.isArray(s.tabs)) {
+        ideRestoreTabs = s.tabs
+          .filter((t) => t && typeof t.path === 'string')
+          .map((t) => ({ path: t.path, cursor: normCursor(t.cursor), scroll: normScroll(t.scroll) }));
+      } else if (typeof s.openPath === 'string' && s.openPath) {
+        // Back-compat with the single-buffer state shape.
+        ideRestoreTabs = [{ path: s.openPath, cursor: normCursor(s.cursor), scroll: normScroll(s.scroll) }];
+      }
+      if (typeof s.activeTab === 'string') ideRestoreActive = s.activeTab;
+      else if (ideRestoreTabs.length) ideRestoreActive = ideRestoreTabs[0].path;
+
+      if (Number.isFinite(Number(s.treeScroll))) {
+        ideTreeScroll = Math.max(0, Math.round(Number(s.treeScroll)));
+      }
+      if (Number.isFinite(Number(s.splitW))) {
+        ideSplitW = Math.max(200, Math.round(Number(s.splitW)));
+      }
+      if (typeof s.query === 'string' && ideQuickOpen) ideQuickOpen.value = s.query;
+    } catch { /* corrupt state: start fresh */ }
+  }
+
+  function persistIde() {
+    const tabs = ideTabs.map((t) => ({
+      path: t.path,
+      cursor: t.cursor || { line: 1, col: 1 },
+      scroll: t.view ? { top: t.view.scrollDOM.scrollTop, left: t.view.scrollDOM.scrollLeft } : null,
+    }));
+    try {
+      localStorage.setItem(IDE_STATE_KEY, JSON.stringify({
+        expandedSources: Array.from(ideExpandedSources),
+        expandedDirs: Array.from(ideExpandedDirs),
+        tabs,
+        activeTab: ideActivePath || null,
+        treeScroll: ideTree ? ideTree.scrollTop : ideTreeScroll,
+        splitW: ideSplitW,
+        query: ideQuickOpen ? ideQuickOpen.value : '',
+      }));
+    } catch { /* quota/disabled storage: resume degrades, editing still works */ }
+    persistIdeDraft();
+  }
+
+  function scheduleIdePersist() {
+    clearTimeout(idePersistTimer);
+    idePersistTimer = setTimeout(persistIde, 400);
+  }
+
+  // Unsaved edits are kept in memory while the view stays mounted; drafting them
+  // (bounded, one entry per dirty tab) lets in-progress edits survive an app
+  // restart. When the total would exceed the cap, later tabs are skipped so at
+  // least the earliest drafts are preserved.
+  function persistIdeDraft() {
+    const drafts = {};
+    let total = 0;
+    for (const tab of ideTabs) {
+      if (!tab.dirty || !tab.view) continue;
+      const content = tab.view.state.doc.toString();
+      if (total + content.length > IDE_DRAFT_MAX) continue;
+      drafts[tab.path] = content;
+      total += content.length;
+    }
+    try {
+      if (Object.keys(drafts).length) localStorage.setItem(IDE_DRAFT_KEY, JSON.stringify(drafts));
+      else localStorage.removeItem(IDE_DRAFT_KEY);
+    } catch { /* ignore */ }
+  }
+
+  function readIdeDrafts() {
+    try {
+      const raw = localStorage.getItem(IDE_DRAFT_KEY);
+      if (!raw) return {};
+      const d = JSON.parse(raw);
+      return d && typeof d === 'object' ? d : {};
+    } catch { return {}; }
+  }
+
+  async function refreshIdeTree() {
+    if (!ideTree) return;
+    let sources = [];
+    try {
+      sources = await api.getSources();
+    } catch {
+      sources = [];
+    }
+    // Mirror the folders selected for indexing; re-enable one in Sources & files
+    // to bring it back into the explorer.
+    const visible = sources.filter((s) => s.enabled !== false);
+    await renderSourceTree(ideTree, visible, {
+      expandedSources: ideExpandedSources,
+      expandedDirs: ideExpandedDirs,
+      filesCache: ideFilesCache,
+      filter: '',
+      showScopeControls: false,
+      onOpenFile: (p) => openFileInIde(p),
+      onOpenInEditor: (p) => openFileInSideEditor(p),
+      onToggleExpand: () => {
+        scheduleIdePersist();
+        return refreshIdeTree();
+      },
+      onScopeChange: () => refreshIdeTree(),
+      emptyText: 'No folders selected. Add one in Sources & files.',
     });
   }
 
-  // Reattach handoff: rebuild the inline editor from the returned buffer, then
-  // ack so main can close the window.
-  if (api.onEditorReattach) {
-    api.onEditorReattach(async (state) => {
-      editorDetached = false;
-      await mountEditor(state);
-      try { await api.editorDockAck(); } catch {}
+  function scheduleIdeTreeRefresh() {
+    clearTimeout(ideTreeRefreshTimer);
+    ideTreeRefreshTimer = setTimeout(() => {
+      if (ideOpen) refreshIdeTree().catch(() => {});
+    }, 800);
+  }
+
+  function applyIdeSplitWidth() {
+    if (!ideMain) return;
+    const max = Math.max(220, Math.round(ideMain.getBoundingClientRect().width * 0.5));
+    ideSplitW = Math.min(Math.max(200, ideSplitW), max);
+    ideMain.style.setProperty('--ide-tree-w', ideSplitW + 'px');
+  }
+
+  (function initIdeSplit() {
+    if (!ideSplit || !ideMain) return;
+    let dragging = false;
+    ideSplit.addEventListener('mousedown', (e) => {
+      dragging = true;
+      ideSplit.classList.add('on');
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const rect = ideMain.getBoundingClientRect();
+      const max = Math.max(220, Math.round(rect.width * 0.5));
+      ideSplitW = Math.min(Math.max(200, e.clientX - rect.left), max);
+      ideMain.style.setProperty('--ide-tree-w', ideSplitW + 'px');
+    });
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      ideSplit.classList.remove('on');
+      document.body.style.userSelect = '';
+      scheduleIdePersist();
+    });
+  })();
+
+  function hideIdeQuickResults() {
+    if (!ideQuickResults) return;
+    ideQuickResults.classList.add('hidden');
+    ideQuickResults.replaceChildren();
+  }
+
+  function renderIdeQuickResults(results) {
+    if (!ideQuickResults) return;
+    ideQuickResults.replaceChildren();
+    if (!results || results.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'ide-quick-empty';
+      li.textContent = 'No matching files';
+      ideQuickResults.appendChild(li);
+      ideQuickResults.classList.remove('hidden');
+      return;
+    }
+    for (const f of results) {
+      const li = document.createElement('li');
+      li.title = f.path;
+      const rel = normalizeRel(f.relPath || f.path);
+      const slash = rel.lastIndexOf('/');
+      if (slash > 0) {
+        const dir = document.createElement('span');
+        dir.className = 'ide-quick-dir';
+        dir.textContent = rel.slice(0, slash + 1);
+        li.appendChild(dir);
+      }
+      const name = document.createElement('span');
+      name.className = 'ide-quick-name';
+      name.textContent = slash >= 0 ? rel.slice(slash + 1) : rel;
+      li.appendChild(name);
+      li.addEventListener('click', () => {
+        hideIdeQuickResults();
+        openFileInIde(f.path, 1);
+      });
+      ideQuickResults.appendChild(li);
+    }
+    ideQuickResults.classList.remove('hidden');
+  }
+
+  async function runIdeQuickOpen() {
+    const q = ideQuickOpen ? ideQuickOpen.value.trim() : '';
+    if (!q) { hideIdeQuickResults(); return; }
+    let results = [];
+    try { results = await api.searchFiles(q); } catch { results = []; }
+    renderIdeQuickResults(results.slice(0, 50));
+  }
+
+  // ---- Open-file tabs ----
+
+  function ideBaseName(p) {
+    return p ? (p.split(/[\\/]/).pop() || p) : 'No file open';
+  }
+
+  function ideTabFor(filePath) {
+    return ideTabs.find((t) => t.path === filePath) || null;
+  }
+
+  // The active tab's dirty state is mirrored into the header (dot + Save button).
+  function syncActiveIdeDirty() {
+    const tab = ideTabFor(idePath);
+    ideDirtyFlag = Boolean(tab && tab.dirty);
+    if (ideDirty) ideDirty.classList.toggle('hidden', !ideDirtyFlag);
+    if (ideSaveBtn) ideSaveBtn.disabled = !ideDirtyFlag;
+  }
+
+  function updateIdeTabstrip() {
+    if (!ideTabsEl) return;
+    ideTabsEl.replaceChildren();
+    for (const tab of ideTabs) {
+      const el = document.createElement('div');
+      el.className = 'ide-tab' + (tab.path === ideActivePath ? ' active' : '');
+      el.title = tab.path;
+      el.addEventListener('click', () => activateIdeTab(tab.path));
+
+      const name = document.createElement('span');
+      name.className = 'ide-tab-name';
+      name.textContent = ideBaseName(tab.path);
+      el.appendChild(name);
+
+      if (tab.dirty) {
+        const dot = document.createElement('span');
+        dot.className = 'ide-tab-dirty';
+        dot.textContent = '●';
+        dot.title = 'Unsaved changes';
+        el.appendChild(dot);
+      }
+
+      const close = document.createElement('button');
+      close.className = 'ide-tab-close';
+      close.title = 'Close file';
+      close.textContent = '✕';
+      close.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeIdeTab(tab.path);
+      });
+      el.appendChild(close);
+
+      ideTabsEl.appendChild(el);
+    }
+  }
+
+  function activateIdeTab(filePath, opts = {}) {
+    const tab = ideTabFor(filePath);
+    if (!tab) return;
+    ideActivePath = filePath;
+    idePath = tab.path;
+    ideView = tab.view;
+    ideCursor = tab.cursor || { line: 1, col: 1 };
+    for (const t of ideTabs) t.container.classList.toggle('active', t.path === filePath);
+
+    if (ideFileName) {
+      ideFileName.textContent = ideBaseName(filePath);
+      ideFileName.title = filePath;
+    }
+    syncActiveIdeDirty();
+    renderIdeStatus();
+    updateIdeTabstrip();
+
+    if (!opts.noFocus) {
+      setTimeout(() => {
+        if (!tab.view) return;
+        try { tab.view.requestMeasure(); } catch {}
+        tab.view.focus();
+      }, 0);
+    }
+    scheduleIdePersist();
+  }
+
+  // Each tab owns its own CodeMirror view (kept mounted, shown by CSS class), so
+  // switching preserves each file's undo history and viewport.
+  function createIdeTab(filePath, content, opts = {}) {
+    if (!window.LibreIDEEditor) {
+      setIdeMessage('Editor bundle missing — run `npm start` to build it.', true);
+      return null;
+    }
+    const container = document.createElement('div');
+    container.className = 'ide-editor-tab';
+    const tab = {
+      path: filePath,
+      container,
+      view: null,
+      dirty: Boolean(opts.dirty),
+      cursor: opts.cursor || { line: 1, col: 1 },
+    };
+
+    tab.view = window.LibreIDEEditor.createEditor(container, content, {
+      fileName: ideBaseName(filePath),
+      onChange: () => {
+        if (tab.dirty) return;
+        tab.dirty = true;
+        if (tab.path === ideActivePath) syncActiveIdeDirty();
+        updateIdeTabstrip();
+        persistIdeDraft();
+        scheduleIdePersist();
+      },
+      onCursor: ({ line, col }) => {
+        tab.cursor = { line, col };
+        if (tab.path === ideActivePath) {
+          ideCursor = tab.cursor;
+          renderIdeStatus();
+        }
+        scheduleIdePersist();
+      },
+    });
+
+    // Place the cursor and viewport: a restored tab carries an exact scroll
+    // offset; a freshly opened file is centered on the requested line.
+    try {
+      const doc = tab.view.state.doc;
+      const lineNo = Math.min(Math.max(1, tab.cursor.line), doc.lines);
+      const info = doc.line(lineNo);
+      const col = Math.max(1, tab.cursor.col);
+      tab.view.dispatch({ selection: { anchor: Math.min(info.from + (col - 1), info.to) } });
+      if (opts.scroll && Number.isFinite(opts.scroll.top)) {
+        tab.view.scrollDOM.scrollTop = opts.scroll.top || 0;
+        tab.view.scrollDOM.scrollLeft = opts.scroll.left || 0;
+      } else if (window.LibreIDEEditor && typeof window.LibreIDEEditor.scrollEditorToLine === 'function') {
+        window.LibreIDEEditor.scrollEditorToLine(tab.view, lineNo, col);
+      }
+    } catch {}
+
+    ideEditorContainer.appendChild(container);
+    ideTabs.push(tab);
+    return tab;
+  }
+
+  async function closeIdeTab(filePath) {
+    const idx = ideTabs.findIndex((t) => t.path === filePath);
+    if (idx < 0) return;
+    const tab = ideTabs[idx];
+    if (tab.dirty && !window.confirm('Discard unsaved changes to this file?')) return;
+
+    try { tab.view.destroy(); } catch {}
+    tab.container.remove();
+    ideTabs.splice(idx, 1);
+
+    if (ideActivePath === filePath) {
+      const next = ideTabs[idx] || ideTabs[idx - 1] || null;
+      if (next) {
+        activateIdeTab(next.path, { noFocus: true });
+      } else {
+        ideActivePath = null;
+        idePath = null;
+        ideView = null;
+        ideDirtyFlag = false;
+        if (ideFileName) { ideFileName.textContent = 'No file open'; ideFileName.title = 'No file open'; }
+        if (ideDirty) ideDirty.classList.add('hidden');
+        if (ideSaveBtn) ideSaveBtn.disabled = true;
+        renderIdeStatus();
+      }
+    }
+    updateIdeTabstrip();
+    persistIde();
+  }
+
+  function renderIdeStatus() {
+    if (!ideStatus) return;
+    const parts = [];
+    if (ideMessage) parts.push(ideMessage);
+    parts.push(`Ln ${ideCursor.line}, Col ${ideCursor.col}`);
+    const lang = idePath ? languageLabelFor(idePath) : '';
+    if (lang && lang !== 'text') parts.push(lang);
+    ideStatus.textContent = parts.join('  ·  ');
+    ideStatus.classList.toggle('error', ideMessageError);
+  }
+
+  function setIdeMessage(message, isError = false) {
+    ideMessage = message || '';
+    ideMessageError = Boolean(message) && Boolean(isError);
+    clearTimeout(ideMessageTimer);
+    renderIdeStatus();
+    if (ideMessage && !isError) {
+      ideMessageTimer = setTimeout(() => { ideMessage = ''; renderIdeStatus(); }, 1600);
+    }
+  }
+
+  async function openFileInIde(filePath, line = 1, opts = {}) {
+    if (!filePath) return;
+
+    // Already open: bring the tab forward. Never reload over unsaved edits.
+    const existing = ideTabFor(filePath);
+    if (existing) {
+      if (!opts.silent && Number(line) > 1) {
+        if (window.LibreIDEEditor && typeof window.LibreIDEEditor.scrollEditorToLine === 'function') {
+          window.LibreIDEEditor.scrollEditorToLine(existing.view, line, 1);
+        }
+        existing.cursor = { line, col: 1 };
+        if (existing.path === ideActivePath) { ideCursor = existing.cursor; renderIdeStatus(); }
+      }
+      activateIdeTab(filePath);
+      return;
+    }
+
+    const res = await api.readFile(filePath);
+    if (!res || res.error || typeof res.content !== 'string') {
+      setIdeMessage((res && res.error) || 'Failed to read file', true);
+      return;
+    }
+
+    // Binary content decodes to garbage and cannot round-trip through a text
+    // save; refuse rather than open an editor that would corrupt it.
+    if (res.content.indexOf('\u0000') !== -1) {
+      setIdeMessage('Binary file — not editable here', true);
+      return;
+    }
+
+    let content = res.content;
+    let dirty = false;
+    if (opts.draft != null && opts.draft !== res.content) {
+      content = opts.draft;
+      dirty = true;
+    }
+
+    const targetLine = Math.max(1, Math.min(Number(line) || 1, content.split('\n').length));
+    createIdeTab(filePath, content, {
+      dirty,
+      cursor: { line: targetLine, col: 1 },
+      scroll: opts.restoreScroll || null,
+    });
+    activateIdeTab(filePath, { noFocus: Boolean(opts.silent) });
+    persistIde();
+  }
+
+  async function restoreIdeTabs() {
+    if (ideTabs.length > 0 || ideRestoreTabs.length === 0) return;
+    const drafts = readIdeDrafts();
+    for (const spec of ideRestoreTabs) {
+      const res = await api.readFile(spec.path);
+      if (!res || res.error || typeof res.content !== 'string') continue;
+      if (res.content.indexOf('\u0000') !== -1) continue;
+      let content = res.content;
+      let dirty = false;
+      if (drafts[spec.path] != null && drafts[spec.path] !== res.content) {
+        content = drafts[spec.path];
+        dirty = true;
+      }
+      createIdeTab(spec.path, content, { dirty, cursor: spec.cursor, scroll: spec.scroll });
+    }
+    const active = ideTabFor(ideRestoreActive)
+      ? ideRestoreActive
+      : (ideTabs[0] ? ideTabs[0].path : null);
+    if (active) activateIdeTab(active, { noFocus: true });
+  }
+
+  async function saveIdeFile() {
+    const tab = ideTabFor(idePath);
+    if (!tab || !tab.view) return;
+
+    let content = tab.view.state.doc.toString();
+    let formatSkipped = false;
+    if (window.LibreIDEEditor && typeof window.LibreIDEEditor.formatEditor === 'function') {
+      const fmt = await window.LibreIDEEditor.formatEditor(tab.view, tab.path);
+      if (fmt && fmt.ok && typeof fmt.formatted === 'string') content = fmt.formatted;
+      else if (fmt && !fmt.skipped) formatSkipped = true;
+    }
+
+    const res = await api.saveFile({ filePath: tab.path, content });
+    if (res && res.ok) {
+      tab.dirty = false;
+      syncActiveIdeDirty();
+      updateIdeTabstrip();
+      setIdeMessage(formatSkipped ? 'Saved (format skipped)' : 'Saved');
+      persistIde();
+    } else {
+      setIdeMessage((res && res.error) || 'Save failed', true);
+    }
+  }
+
+  function toggleIdeSearch() {
+    if (!ideView) return false;
+    if (window.LibreIDEEditor && typeof window.LibreIDEEditor.toggleEditorSearch === 'function') {
+      const open = window.LibreIDEEditor.toggleEditorSearch(ideView);
+      if (ideSearchBtn) ideSearchBtn.classList.toggle('active', Boolean(open));
+      return open;
+    }
+    ideView.focus();
+    return false;
+  }
+
+  async function openIde() {
+    if (!idePanel) return;
+    if (packOverlayOpen) await closePackOverlay();
+    if (editOverlayOpen) await closeEditOverlay();
+    if (openPanel) await deactivatePanel(openPanel);
+    await closeSources();
+
+    ideOpen = true;
+    idePanel.classList.remove('hidden');
+    await api.setChatVisible(false);
+
+    await refreshIdeTree();
+    applyIdeSplitWidth();
+    if (ideTree) ideTree.scrollTop = ideTreeScroll;
+
+    await restoreIdeTabs();
+    if (ideView) { try { ideView.requestMeasure(); } catch {} }
+    updateIdeTabstrip();
+    persistIde();
+
+    setTimeout(() => {
+      if (ideView) {
+        try { ideView.requestMeasure(); } catch {}
+        ideView.focus();
+      }
+    }, 0);
+  }
+
+  async function closeIde() {
+    if (!ideOpen) return;
+    persistIde();
+    ideOpen = false;
+    if (idePanel) idePanel.classList.add('hidden');
+    hideIdeQuickResults();
+    await api.setChatVisible(true);
+  }
+
+  if (ideBtn) {
+    ideBtn.addEventListener('click', () => { if (ideOpen) closeIde(); else openIde(); });
+  }
+  if (closeIdeBtn) closeIdeBtn.addEventListener('click', closeIde);
+  if (idePanel) {
+    idePanel.addEventListener('click', (e) => { if (e.target === idePanel) closeIde(); });
+  }
+  if (ideSaveBtn) ideSaveBtn.addEventListener('click', saveIdeFile);
+  if (ideSearchBtn) ideSearchBtn.addEventListener('click', toggleIdeSearch);
+
+  if (ideQuickOpen) {
+    let quickTimer = null;
+    ideQuickOpen.addEventListener('input', () => {
+      clearTimeout(quickTimer);
+      quickTimer = setTimeout(runIdeQuickOpen, 120);
+      scheduleIdePersist();
+    });
+    ideQuickOpen.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const first = ideQuickResults && ideQuickResults.querySelector('li:not(.ide-quick-empty)');
+        if (first) first.click();
+        else runIdeQuickOpen();
+      } else if (e.key === 'Escape') {
+        if (ideQuickResults && !ideQuickResults.classList.contains('hidden')) {
+          e.stopPropagation();
+          hideIdeQuickResults();
+        }
+      }
+    });
+    ideQuickOpen.addEventListener('blur', () => setTimeout(hideIdeQuickResults, 150));
+  }
+
+  if (ideTree) {
+    ideTree.addEventListener('scroll', () => {
+      ideTreeScroll = ideTree.scrollTop;
+      scheduleIdePersist();
     });
   }
 
-  // The window was closed (discard): reset the inline editor to its empty state.
-  if (api.onEditorClosed) {
-    api.onEditorClosed(() => {
-      editorDetached = false;
-      popoutSentState = null;
-      if (editorView) { editorView.destroy(); editorView = null; }
-      editorPath = null;
-      if (editorFileName) {
-        editorFileName.textContent = 'No file open';
-        editorFileName.title = 'No file open';
-      }
-      setEditorDirty(false);
+  // Keep the find button lit while the in-file search panel is open.
+  if (ideEditorContainer && ideSearchBtn && window.MutationObserver) {
+    const ideSearchObserver = new MutationObserver(() => {
+      const activeTab = ideTabFor(ideActivePath);
+      ideSearchBtn.classList.toggle('active', Boolean(activeTab && activeTab.container.querySelector('.cm-panels')));
     });
+    ideSearchObserver.observe(ideEditorContainer, { childList: true, subtree: true });
   }
+
+  loadIdeState();
 
   // Keep the header button lit while the in-file search panel is open,
   // whether it was opened from the button, Ctrl+F, or closed from the panel.
@@ -4211,19 +4715,11 @@
   // ---------- Initialization ----------
 
   (async function init() {
-    initHomeModelOptions();
+    renderHomeServices();
     await refreshIndexStatus();
     await syncPanelWidth();
     await refreshTabs();
     await refreshTabHistory();
-    await refreshHomePrompts();
-    await updateHomeRouteReason();
     await refreshSemanticBanner();
-    // If the renderer reloaded while the editor was popped out, keep routing
-    // file opens to that window.
-    try {
-      const es = await api.getEditorState();
-      if (es && es.detached) editorDetached = true;
-    } catch {}
   })();
 })();

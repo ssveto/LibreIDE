@@ -15,7 +15,14 @@ function makeWorkspace() {
   return ws;
 }
 
-const launchArgs = () => [ROOT, '--disable-gpu', '--no-sandbox'];
+const launchArgs = () => {
+  const args = [ROOT];
+  // Match a normal `npm start` (GPU on) unless the test opts into the
+  // software-rendering path with E2E_GPU=0.
+  if (process.env.E2E_GPU !== '1') args.push('--disable-gpu');
+  args.push('--no-sandbox');
+  return args;
+};
 
 async function firstRendererWindow(app, timeout = 15000) {
   const deadline = Date.now() + timeout;
@@ -40,6 +47,10 @@ async function launchApp(opts = {}) {
       // Hermetic embeddings: deterministic stub, thread transport.
       LIBREIDE_EMBEDDER: opts.embedder || 'stub',
       LIBREIDE_WORKER: opts.worker || 'thread',
+      // Pin a deterministic, non-interactive-config shell for the PTY terminal.
+      ...(process.platform === 'win32'
+        ? {}
+        : { LIBREIDE_SHELL: process.env.LIBREIDE_SHELL || '/bin/sh' }),
     },
   });
 

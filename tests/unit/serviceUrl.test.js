@@ -21,6 +21,7 @@ describe('getActiveService', () => {
     expect(getActiveService('https://www.claude.ai/chat/x')).toBe('claude');
     expect(getActiveService('https://chat.qwen.ai/')).toBe('qwen');
     expect(getActiveService('https://chat.mistral.ai/')).toBe('mistral');
+    expect(getActiveService('https://agent.minimax.io/')).toBe('minimax');
     expect(getActiveService('https://chat.minimax.io/')).toBe('minimax');
   });
 

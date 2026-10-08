@@ -1,463 +1,981 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="color-scheme" content="dark" />
-  <title>LibreIDE</title>
-  <link rel="stylesheet" href="style.css" />
-  <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';">
-</head>
-<body>
-  <!-- Top toolbar -->
-  <div id="toolbar">
-    <div class="brand">
-      <span class="logo">◆</span>
-      <span class="brand-name">LibreIDE</span>
-    </div>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="color-scheme" content="dark" />
+    <title>LibreIDE</title>
+    <link rel="stylesheet" href="style.css" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';"
+    />
+  </head>
+  <body>
+    <!-- Top toolbar -->
+    <div id="toolbar">
+      <div class="brand">
+        <span class="logo">◆</span>
+        <span class="brand-name">LibreIDE</span>
+      </div>
 
-    <button id="homeBtn" class="home-btn" title="Home" aria-label="Home">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 10.5 12 3l9 7.5"></path>
-        <path d="M5 9.5V21h14V9.5"></path>
-      </svg>
-      <span class="home-btn-label">Home</span>
-    </button>
+      <button id="homeBtn" class="home-btn" title="Home" aria-label="Home">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3 10.5 12 3l9 7.5"></path>
+          <path d="M5 9.5V21h14V9.5"></path>
+        </svg>
+        <span class="home-btn-label">Home</span>
+      </button>
 
-    <select id="serviceSelect" class="toolbar-select" aria-label="AI service"></select>
+      <select
+        id="serviceSelect"
+        class="toolbar-select"
+        aria-label="AI service"
+      ></select>
 
-    <button id="newTabBtn" class="icon-btn tab-new-btn" title="Open a new tab for the selected service" aria-label="New tab">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <line x1="12" y1="5" x2="12" y2="19"></line>
-        <line x1="5" y1="12" x2="19" y2="12"></line>
-      </svg>
-    </button>
-
-    <div id="tabStrip" class="tab-strip" role="tablist" aria-label="Open tabs"></div>
-
-    <div class="spacer"></div>
-
-    <div class="tab-history-wrap">
-      <button id="tabHistoryBtn" class="icon-btn" title="Reopen a recent tab" aria-label="Reopen a recent tab">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-          <path d="M3 3v5h5"></path>
-          <path d="M12 7v5l3 2"></path>
+      <button
+        id="newTabBtn"
+        class="icon-btn tab-new-btn"
+        title="Open a new tab for the selected service"
+        aria-label="New tab"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
         </svg>
       </button>
-      <div id="tabHistoryMenu" class="tab-history-menu hidden"></div>
-    </div>
 
-    <button id="searchBtn" class="icon-btn" title="Search files (Ctrl+Shift+F)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="11" cy="11" r="8"></circle>
-        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-      </svg>
-    </button>
+      <div
+        id="tabStrip"
+        class="tab-strip"
+        role="tablist"
+        aria-label="Open tabs"
+      ></div>
 
-    <button id="editPanelBtn" class="icon-btn" title="Edit files">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 20h9"></path>
-        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
-      </svg>
-    </button>
+      <div class="spacer"></div>
 
-    <button id="packBtn" class="icon-btn" title="Build context pack">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
-        <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
-        <line x1="12" y1="22.08" x2="12" y2="12"></line>
-      </svg>
-    </button>
+      <div class="tab-history-wrap">
+        <button
+          id="tabHistoryBtn"
+          class="icon-btn"
+          title="Reopen a recent tab"
+          aria-label="Reopen a recent tab"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <path d="M3 3v5h5"></path>
+            <path d="M12 7v5l3 2"></path>
+          </svg>
+        </button>
+        <div id="tabHistoryMenu" class="tab-history-menu hidden"></div>
+      </div>
 
-    <button id="editorBtn" class="icon-btn" title="Code editor">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <polyline points="16 18 22 12 16 6"></polyline>
-        <polyline points="8 6 2 12 8 18"></polyline>
-      </svg>
-    </button>
-
-    <button id="terminalBtn" class="icon-btn" title="Terminal" aria-label="Terminal">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="3" y="4" width="18" height="16" rx="2"></rect>
-        <polyline points="7 9 10 12 7 15"></polyline>
-        <line x1="12" y1="15" x2="16" y2="15"></line>
-      </svg>
-    </button>
-
-    <button id="sourcesBtn" type="button" class="index-badge" title="Sources &amp; files">
-      <svg class="index-badge-icon" viewBox="0 0 24 24" fill="none"
-           stroke="currentColor" stroke-width="2" stroke-linecap="round"
-           stroke-linejoin="round" aria-hidden="true">
-        <line x1="6" y1="3" x2="6" y2="15"></line>
-        <circle cx="18" cy="6" r="3"></circle>
-        <circle cx="6" cy="18" r="3"></circle>
-        <path d="M18 9a9 9 0 0 1-9 9"></path>
-      </svg>
-      <span id="indexCount">0</span>
-    </button>
-  </div>
-
-    <!-- Search sidebar -->
-  <div id="searchPanel" class="side-panel hidden">
-    <div class="panel-resizer" data-panel="search" title="Drag to resize"></div>
-    <div class="search-header">
-      <input
-        id="searchInput"
-        class="search-input"
-        type="text"
-        placeholder="Search files…"
-        spellcheck="false"
-        autocomplete="off"
-      />
-      <button id="closeSearchBtn" class="icon-btn" title="Close">✕</button>
-    </div>
-
-    <div class="search-options">
-      <label class="opt"><input type="checkbox" id="optCase" /> Case sensitive</label>
-      <label class="opt"><input type="checkbox" id="optRegex" /> Regex</label>
-      <label class="opt"><input type="checkbox" id="optWord" /> Whole word</label>
-    </div>
-
-    <div class="search-actions">
-      <button id="searchRunBtn" class="primary-btn">Search</button>
-      <button id="searchPackBtn" class="ghost-btn small" title="Build a context pack from this query">＋ Pack</button>
-      <span id="searchEngine" class="search-engine"></span>
-      <span id="searchStatus" class="search-status"></span>
-    </div>
-
-    <div id="searchCommand" class="search-command hidden">
-      <code id="searchCommandText"></code>
-      <button id="copySearchCommandBtn" class="copy-btn" title="Copy command">⧉</button>
-    </div>
-
-    <ul id="searchResults" class="search-results"></ul>
-  </div>
-
-  <!-- Code editor sidebar -->
-  <div id="editorPanel" class="side-panel hidden">
-    <div class="panel-resizer" data-panel="editor" title="Drag to resize"></div>
-    <div class="editor-header">
-      <span id="editorFileName" class="editor-file-name" title="No file open">No file open</span>
-      <span id="editorDirty" class="editor-dirty hidden" title="Unsaved changes">●</span>
-      <span class="editor-header-spacer"></span>
-      <button id="editorSearchBtn" class="icon-btn" title="Find &amp; replace (Ctrl+F)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <button
+        id="searchBtn"
+        class="icon-btn"
+        title="Search files (Ctrl+Shift+F)"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
       </button>
-      <button id="editorSaveBtn" class="primary-btn small" disabled>Save</button>
-      <button id="editorPopoutBtn" class="editor-arrow-btn" title="Pop out editor into a separate window">&lt;=</button>
-      <button id="closeEditorBtn" class="icon-btn" title="Close">✕</button>
-    </div>
-    <div id="editor-container" class="editor-container"></div>
-    <div id="editorStatus" class="editor-status"></div>
-  </div>
 
-  <!-- Edit workspace (floating two-card modal) -->
-  <div id="editOverlay" class="hidden">
-    <div id="editWorkspace" class="edit-workspace">
-      <!-- Left card: prompt -->
-      <div class="edit-card">
-        <div class="edit-card-header">
-          <h2>Edit prompt</h2>
-          <label class="edit-mode-toggle">
-            <input type="checkbox" id="editModeToggle" /> Edit mode
-          </label>
-        </div>
-        <p class="edit-card-desc">
-          This text is inserted into the chat. Tagged files define the payload.
-        </p>
-        <div class="prompt-library">
-          <select id="editPromptSelect" class="prompt-select" aria-label="Saved edit prompts">
-            <option value="">Saved prompts…</option>
-          </select>
-          <button id="editPromptUpdateBtn" class="ghost-btn small" type="button">Update</button>
-          <button id="editPromptSaveAsBtn" class="ghost-btn small" type="button">Save as…</button>
-          <button id="editPromptRenameBtn" class="ghost-btn small" type="button">Rename</button>
-          <button id="editPromptDeleteBtn" class="ghost-btn small" type="button">Delete</button>
-        </div>
-        <div id="editPromptNameRow" class="prompt-name-row hidden">
-          <input id="editPromptName" class="prompt-name-input" type="text"
-                 placeholder="Prompt name" spellcheck="false" autocomplete="off" />
-          <button id="editPromptNameSaveBtn" class="primary-btn small" type="button">Save</button>
-          <button id="editPromptNameCancelBtn" class="ghost-btn small" type="button">Cancel</button>
-        </div>
-        <div id="editPromptHint" class="prompt-hint hidden"></div>
-        <textarea id="editPromptText" class="edit-textarea"
-                  spellcheck="false" placeholder="Prompt to send…"></textarea>
-        <div class="edit-tagged">
-          <span class="edit-tagged-label">Tagged files</span>
-          <ul id="editTaggedList" class="edit-tagged-list"></ul>
-        </div>
-        <div class="edit-card-actions">
-          <button id="editCopyPromptBtn" class="ghost-btn">Copy</button>
-          <button id="editSavePromptBtn" class="ghost-btn">Save</button>
-          <button id="editResetPromptBtn" class="ghost-btn">Reset</button>
-          <button id="editInsertChatBtn" class="primary-btn">Insert into chat →</button>
-        </div>
+      <button id="editPanelBtn" class="icon-btn" title="Edit files">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 20h9"></path>
+          <path
+            d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"
+          ></path>
+        </svg>
+      </button>
+
+      <button id="packBtn" class="icon-btn" title="Build context pack">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+          ></path>
+          <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+          <line x1="12" y1="22.08" x2="12" y2="12"></line>
+        </svg>
+      </button>
+
+      <button id="editorBtn" class="icon-btn" title="Code editor">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polyline points="16 18 22 12 16 6"></polyline>
+          <polyline points="8 6 2 12 8 18"></polyline>
+        </svg>
+      </button>
+
+      <button
+        id="ideBtn"
+        class="icon-btn"
+        title="Files &amp; editor (IDE)"
+        aria-label="Files and editor"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+          <line x1="9" y1="4" x2="9" y2="20"></line>
+        </svg>
+      </button>
+
+      <button
+        id="terminalBtn"
+        class="icon-btn"
+        title="Terminal"
+        aria-label="Terminal"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+          <polyline points="7 9 10 12 7 15"></polyline>
+          <line x1="12" y1="15" x2="16" y2="15"></line>
+        </svg>
+      </button>
+
+      <button
+        id="sourcesBtn"
+        type="button"
+        class="index-badge"
+        title="Sources &amp; files"
+      >
+        <svg
+          class="index-badge-icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <line x1="6" y1="3" x2="6" y2="15"></line>
+          <circle cx="18" cy="6" r="3"></circle>
+          <circle cx="6" cy="18" r="3"></circle>
+          <path d="M18 9a9 9 0 0 1-9 9"></path>
+        </svg>
+        <span id="indexCount">0</span>
+      </button>
+    </div>
+
+    <!-- Search sidebar -->
+    <div id="searchPanel" class="side-panel hidden">
+      <div
+        class="panel-resizer"
+        data-panel="search"
+        title="Drag to resize"
+      ></div>
+      <div class="search-header">
+        <input
+          id="searchInput"
+          class="search-input"
+          type="text"
+          placeholder="Search files…"
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <button id="closeSearchBtn" class="icon-btn" title="Close">✕</button>
       </div>
 
-      <!-- Right card: output -->
-      <div class="edit-card">
-        <div class="edit-card-header">
-          <h2>Model output</h2>
-          <button id="editPullFromChatBtn" class="ghost-btn small">Pull from chat</button>
-        </div>
-        <p class="edit-card-desc">
-          Paste the model's reply (FILE: + SEARCH/REPLACE), preview it, then apply.
-        </p>
-        <label class="edit-watch-toggle" title="Notify when a reply finishes; nothing is applied until you pull and review it.">
-          <input type="checkbox" id="editWatchResponses" />
-          Auto-detect finished replies
-        </label>
-        <textarea id="editOutputText" class="edit-textarea"
-                  spellcheck="false" placeholder="Paste the model's response…"></textarea>
-        <div id="editPreviewWrap" class="edit-preview-wrap hidden">
-          <div class="edit-preview-head">
-            <span id="editPreviewSummary" class="edit-preview-summary"></span>
-            <button id="editPreviewCancelBtn" class="ghost-btn small">Cancel</button>
-          </div>
-          <div id="editPreviewNotice" class="edit-preview-notice hidden"></div>
-          <div id="editPreviewMerge" class="edit-preview-merge hidden"></div>
-          <pre id="editPreviewDiff" class="edit-preview-diff"></pre>
-        </div>
-        <div id="editResultStatus" class="edit-result-status"></div>
-        <div class="edit-card-actions">
-          <button id="editClearOutputBtn" class="ghost-btn">Clear</button>
-          <button id="editPreviewBtn" class="ghost-btn">Preview</button>
-          <button id="editApplyBtn" class="primary-btn" disabled>Apply</button>
-        </div>
+      <div class="search-options">
+        <label class="opt"
+          ><input type="checkbox" id="optCase" /> Case sensitive</label
+        >
+        <label class="opt"><input type="checkbox" id="optRegex" /> Regex</label>
+        <label class="opt"
+          ><input type="checkbox" id="optWord" /> Whole word</label
+        >
       </div>
 
-      <button id="closeEditOverlayBtn" class="icon-btn edit-close" title="Close">✕</button>
+      <div class="search-actions">
+        <button id="searchRunBtn" class="primary-btn">Search</button>
+        <button
+          id="searchPackBtn"
+          class="ghost-btn small"
+          title="Build a context pack from this query"
+        >
+          ＋ Pack
+        </button>
+        <span id="searchEngine" class="search-engine"></span>
+        <span id="searchStatus" class="search-status"></span>
+      </div>
+
+      <div id="searchCommand" class="search-command hidden">
+        <code id="searchCommandText"></code>
+        <button id="copySearchCommandBtn" class="copy-btn" title="Copy command">
+          ⧉
+        </button>
+      </div>
+
+      <ul id="searchResults" class="search-results"></ul>
     </div>
-  </div>
 
-  <!-- Context pack composer (two-pane: candidate tree + Evaluate/Pack) -->
-  <div id="packOverlay" class="hidden">
-    <div id="packWorkspace" class="edit-workspace pack-workspace">
-      <div class="edit-card">
-        <div class="edit-card-header">
-          <div class="pack-head-text">
-            <span class="pack-head-title">Build context</span>
-            <span class="pack-head-sub">Search your indexed code, then include the declarations worth sending. Each search replaces the pack.</span>
-          </div>
-        </div>
+    <!-- Code editor sidebar -->
+    <div id="editorPanel" class="side-panel hidden">
+      <div
+        class="panel-resizer"
+        data-panel="editor"
+        title="Drag to resize"
+      ></div>
+      <div class="editor-header">
+        <span id="editorFileName" class="editor-file-name" title="No file open"
+          >No file open</span
+        >
+        <span
+          id="editorDirty"
+          class="editor-dirty hidden"
+          title="Unsaved changes"
+          >●</span
+        >
+        <span class="editor-header-spacer"></span>
+        <button
+          id="editorSearchBtn"
+          class="icon-btn"
+          title="Find &amp; replace (Ctrl+F)"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+        </button>
+        <button id="editorSaveBtn" class="primary-btn small" disabled>
+          Save
+        </button>
+        <button id="closeEditorBtn" class="icon-btn" title="Close">✕</button>
+      </div>
+      <div id="editor-container" class="editor-container"></div>
+      <div id="editorStatus" class="editor-status"></div>
+    </div>
 
-        <div class="pack-controls">
-          <div class="pack-expand">
-            <label class="opt"><input type="checkbox" id="packExpandRefs" checked /> References</label>
-            <label class="opt"><input type="checkbox" id="packExpandImports" checked /> Imports</label>
-            <label class="opt" title="Also search by meaning using a local embedding index"><input type="checkbox" id="packSemantic" /> Semantic</label>
-            <label class="opt" title="Clean up and add guardrails to your instruction before sending"><input type="checkbox" id="packRefine" checked /> Refine</label>
+    <!-- Edit workspace (floating two-card modal) -->
+    <div id="editOverlay" class="hidden">
+      <div id="editWorkspace" class="edit-workspace">
+        <!-- Left card: prompt -->
+        <div class="edit-card">
+          <div class="edit-card-header">
+            <h2>Edit prompt</h2>
+            <label class="edit-mode-toggle">
+              <input type="checkbox" id="editModeToggle" /> Edit mode
+            </label>
           </div>
-          <div id="packPreviewModes" class="preview-modes" role="group" aria-label="Preview mode">
-            <button type="button" class="preview-mode-btn active" data-mode="rendered">Rendered</button>
-            <button type="button" class="preview-mode-btn" data-mode="raw">Raw</button>
-          </div>
-          <div class="pack-budget">
-            <span class="pack-budget-label">Budget</span>
-            <div class="pack-presets">
-              <button type="button" class="pack-preset" data-tokens="4000">4k</button>
-              <button type="button" class="pack-preset" data-tokens="8000">8k</button>
-              <button type="button" class="pack-preset" data-tokens="16000">16k</button>
-              <button type="button" class="pack-preset" data-tokens="32000">32k</button>
-            </div>
-            <input id="packBudgetSlider" class="pack-slider" type="range"
-                   min="1000" max="150000" step="1000" value="8000" />
-            <span id="packBudgetValue" class="pack-budget-value">8000t</span>
-          </div>
-        </div>
-
-        <div class="pack-query-row">
-          <input
-            id="packQuery"
-            class="pack-query"
-            type="text"
-            placeholder="Search code (e.g. function name)…"
-            spellcheck="false"
-            autocomplete="off"
-          />
-          <button id="packClearBtn" class="ghost-btn small" type="button">Clear</button>
-          <button id="packBuildBtn" class="primary-btn small" type="button">Search</button>
-        </div>
-
-        <div class="pack-meta-row">
-          <div class="pack-meter" role="progressbar" aria-label="Token budget">
-            <div id="packMeterFill" class="pack-meter-fill"></div>
-          </div>
-          <span id="packBudgetUsed" class="pack-budget-used">0 / 0t</span>
-          <span id="packPreviewMeta" class="search-engine"></span>
-          <span id="packSummary" class="pack-summary"></span>
-        </div>
-
-        <div id="semanticBanner" class="semantic-banner hidden" role="status">
-          <div class="semantic-banner-body">
-            <span class="semantic-banner-icon" aria-hidden="true">✦</span>
-            <div class="semantic-banner-text">
-              <strong id="semanticBannerTitle">Semantic search (beta)</strong>
-              <span id="semanticBannerMsg">Find code by meaning, not just keywords.</span>
-            </div>
-          </div>
-          <div id="semanticProgress" class="semantic-progress hidden">
-            <div id="semanticProgressFill" class="semantic-progress-fill"></div>
-          </div>
-          <div class="semantic-banner-actions">
-            <button id="semanticEnableBtn" class="primary-btn small" type="button">Enable</button>
-            <button id="semanticLaterBtn" class="ghost-btn small" type="button">Maybe later</button>
-            <button id="semanticCancelBtn" class="ghost-btn small hidden" type="button">Cancel</button>
-          </div>
-        </div>
-
-        <div id="packMain" class="pack-main">
-          <ul id="packCandidates" class="pack-candidates pack-tree" role="tree" aria-label="Search results"></ul>
-          <div id="packSplit" class="pack-split" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize candidate tree"></div>
-          <div class="pack-right">
-            <div class="pack-rhead">
-              <div class="pack-tabs" role="tablist">
-                <button class="pack-tab active" type="button" data-view="evaluate" role="tab" aria-selected="true">Evaluate</button>
-                <button class="pack-tab" type="button" data-view="pack" role="tab" aria-selected="false">Pack<span class="pack-tab-badge" id="packTabBadge">0 · 0t</span></button>
-              </div>
-            </div>
-            <div id="packBody" class="pack-body"></div>
-          </div>
-        </div>
-
-        <pre id="packPreview" class="pack-preview raw hidden" aria-label="Context pack preview"></pre>
-
-        <div class="pack-footer">
+          <p class="edit-card-desc">
+            This text is inserted into the chat. Tagged files define the
+            payload.
+          </p>
           <div class="prompt-library">
-            <select id="packPromptSelect" class="prompt-select" aria-label="Saved context-pack prompts">
+            <select
+              id="editPromptSelect"
+              class="prompt-select"
+              aria-label="Saved edit prompts"
+            >
               <option value="">Saved prompts…</option>
             </select>
-            <button id="packPromptUpdateBtn" class="ghost-btn small" type="button">Update</button>
-            <button id="packPromptSaveAsBtn" class="ghost-btn small" type="button">Save as…</button>
-            <button id="packPromptRenameBtn" class="ghost-btn small" type="button">Rename</button>
-            <button id="packPromptDeleteBtn" class="ghost-btn small" type="button">Delete</button>
+            <button
+              id="editPromptUpdateBtn"
+              class="ghost-btn small"
+              type="button"
+            >
+              Update
+            </button>
+            <button
+              id="editPromptSaveAsBtn"
+              class="ghost-btn small"
+              type="button"
+            >
+              Save as…
+            </button>
+            <button
+              id="editPromptRenameBtn"
+              class="ghost-btn small"
+              type="button"
+            >
+              Rename
+            </button>
+            <button
+              id="editPromptDeleteBtn"
+              class="ghost-btn small"
+              type="button"
+            >
+              Delete
+            </button>
           </div>
-          <div id="packPromptNameRow" class="prompt-name-row hidden">
-            <input id="packPromptName" class="prompt-name-input" type="text"
-                   placeholder="Prompt name" spellcheck="false" autocomplete="off" />
-            <button id="packPromptNameSaveBtn" class="primary-btn small" type="button">Save</button>
-            <button id="packPromptNameCancelBtn" class="ghost-btn small" type="button">Cancel</button>
+          <div id="editPromptNameRow" class="prompt-name-row hidden">
+            <input
+              id="editPromptName"
+              class="prompt-name-input"
+              type="text"
+              placeholder="Prompt name"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button
+              id="editPromptNameSaveBtn"
+              class="primary-btn small"
+              type="button"
+            >
+              Save
+            </button>
+            <button
+              id="editPromptNameCancelBtn"
+              class="ghost-btn small"
+              type="button"
+            >
+              Cancel
+            </button>
           </div>
-          <div id="packPromptHint" class="prompt-hint hidden"></div>
+          <div id="editPromptHint" class="prompt-hint hidden"></div>
           <textarea
-            id="packPrompt"
-            class="edit-textarea pack-prompt"
+            id="editPromptText"
+            class="edit-textarea"
             spellcheck="false"
-            placeholder="Instruction / question (optional)…"
+            placeholder="Prompt to send…"
           ></textarea>
-          <div id="packStatus" class="edit-result-status"></div>
+          <div class="edit-tagged">
+            <span class="edit-tagged-label">Tagged files</span>
+            <ul id="editTaggedList" class="edit-tagged-list"></ul>
+          </div>
           <div class="edit-card-actions">
-            <button id="packCopyBtn" class="ghost-btn">Copy</button>
-            <button id="packEditBtn" class="ghost-btn" title="Send whole tagged files to Edit">Send to Edit →</button>
-            <button id="packSnippetsBtn" class="ghost-btn" title="Send only the packed declarations to Edit">Send snippets →</button>
-            <button id="packInsertBtn" class="primary-btn">Insert into chat →</button>
+            <button id="editCopyPromptBtn" class="ghost-btn">Copy</button>
+            <button id="editSavePromptBtn" class="ghost-btn">Save</button>
+            <button id="editResetPromptBtn" class="ghost-btn">Reset</button>
+            <button id="editInsertChatBtn" class="primary-btn">
+              Insert into chat →
+            </button>
           </div>
         </div>
-      </div>
 
-      <button id="closePackOverlayBtn" class="icon-btn edit-close" title="Close">✕</button>
-    </div>
-  </div>
-
-  <!-- Home / universal landing page (launcher) -->
-  <div id="homePage" class="home-page hidden">
-    <div class="home-inner">
-      <h1 class="home-title">LibreIDE</h1>
-      <p class="home-subtitle">
-        Ask anything, then pick a model or let LibreIDE route it for you.
-        Add local files as context from the Context pack in the toolbar.
-      </p>
-
-      <section id="homeRecents" class="home-recents hidden">
-        <div class="home-recents-head">
-          <span class="home-recents-title">Recent conversations</span>
-          <button id="homeRecentsToggle" class="link-btn" type="button">Hide</button>
-        </div>
-        <ul id="homeRecentsList" class="home-recents-list"></ul>
-      </section>
-
-      <div class="home-prompt-wrap">
-        <textarea id="homePrompt" class="home-prompt" rows="3"
-                  placeholder="Ask anything… (Ctrl/Cmd+Enter to send)" spellcheck="false"></textarea>
-        <button id="homeSubmitBtn" class="primary-btn home-send-btn" type="button"
-                title="Send (Ctrl/Cmd+Enter)">Send →</button>
-      </div>
-
-      <div class="home-controls">
-        <label class="home-control-label" for="homeModel">Model</label>
-        <select id="homeModel" class="toolbar-select home-model" aria-label="Model"></select>
-        <span id="homeRouteReason" class="home-route-reason"></span>
-        <button id="homeContextBtn" class="ghost-btn small" type="button"
-                title="Open the Context pack to add local file context">+ Context</button>
-        <label class="opt home-autosubmit"
-               title="Also send the prompt automatically after the chat opens">
-          <input type="checkbox" id="homeAutoSubmit" /> Auto-send
-        </label>
-        <select id="homePromptSelect" class="prompt-select home-prompt-select" aria-label="Prompt presets"></select>
-        <span id="homeStatus" class="home-status"></span>
-      </div>
-    </div>
-  </div>
-
-  <!-- Sources & files overlay -->
-  <div id="sourcesPanel" class="hidden">
-    <div class="sources-card">
-      <div class="sources-header">
-        <h2>Sources &amp; files</h2>
-        <div class="sources-header-actions">
-          <input
-            id="sourcesFilter"
-            class="search-input"
-            type="text"
-            placeholder="Filter files…"
+        <!-- Right card: output -->
+        <div class="edit-card">
+          <div class="edit-card-header">
+            <h2>Model output</h2>
+            <button id="editPullFromChatBtn" class="ghost-btn small">
+              Pull from chat
+            </button>
+          </div>
+          <p class="edit-card-desc">
+            Paste the model's reply (FILE: + SEARCH/REPLACE), preview it, then
+            apply.
+          </p>
+          <label
+            class="edit-watch-toggle"
+            title="Notify when a reply finishes; nothing is applied until you pull and review it."
+          >
+            <input type="checkbox" id="editWatchResponses" />
+            Auto-detect finished replies
+          </label>
+          <textarea
+            id="editOutputText"
+            class="edit-textarea"
             spellcheck="false"
-            autocomplete="off"
-          />
-          <button id="addSourceBtn" class="primary-btn small">+ Add Folder</button>
-          <button id="closeSourcesBtn" class="icon-btn" title="Close">✕</button>
-        </div>
-      </div>
-
-      <div class="sources-body">
-        <div class="sources-pane sources-tree-pane">
-          <div class="sources-pane-title">Folders</div>
-          <ul id="sourceTree" class="source-tree"></ul>
-        </div>
-
-        <div class="sources-pane sources-index-pane">
-          <div class="sources-pane-title">
-            Indexed files
-            <span id="sourcesIndexCount" class="sources-count"></span>
+            placeholder="Paste the model's response…"
+          ></textarea>
+          <div id="editPreviewWrap" class="edit-preview-wrap hidden">
+            <div class="edit-preview-head">
+              <span id="editPreviewSummary" class="edit-preview-summary"></span>
+              <button id="editPreviewCancelBtn" class="ghost-btn small">
+                Cancel
+              </button>
+            </div>
+            <div
+              id="editPreviewNotice"
+              class="edit-preview-notice hidden"
+            ></div>
+            <div id="editPreviewMerge" class="edit-preview-merge hidden"></div>
+            <pre id="editPreviewDiff" class="edit-preview-diff"></pre>
           </div>
-          <div id="pinnedWrap" class="sources-subwrap hidden">
-            <div class="sources-subtitle">Pinned</div>
-            <ul id="pinnedList" class="index-file-list pinned-list"></ul>
+          <div id="editResultStatus" class="edit-result-status"></div>
+          <div class="edit-card-actions">
+            <button id="editClearOutputBtn" class="ghost-btn">Clear</button>
+            <button id="editPreviewBtn" class="ghost-btn">Preview</button>
+            <button id="editApplyBtn" class="primary-btn" disabled>
+              Apply
+            </button>
           </div>
-          <ul id="indexFileList" class="index-file-list"></ul>
         </div>
-      </div>
 
-      <div class="sources-footer">
-        <span id="sourcesStatus">0 files indexed</span>
+        <button
+          id="closeEditOverlayBtn"
+          class="icon-btn edit-close"
+          title="Close"
+        >
+          ✕
+        </button>
       </div>
     </div>
-  </div>
 
-  <script src="editor.bundle.js"></script>
-  <script src="renderer.js"></script>
-</body>
+    <!-- Context pack composer (two-pane: candidate tree + Evaluate/Pack) -->
+    <div id="packOverlay" class="hidden">
+      <div id="packWorkspace" class="edit-workspace pack-workspace">
+        <div class="edit-card">
+          <div class="edit-card-header">
+            <div class="pack-head-text">
+              <span class="pack-head-title">Build context</span>
+              <span class="pack-head-sub"
+                >Search your indexed code, then include the declarations worth
+                sending. Each search replaces the pack.</span
+              >
+            </div>
+          </div>
+
+          <div class="pack-controls">
+            <div class="pack-expand">
+              <label class="opt"
+                ><input type="checkbox" id="packExpandRefs" checked />
+                References</label
+              >
+              <label class="opt"
+                ><input type="checkbox" id="packExpandImports" checked />
+                Imports</label
+              >
+              <label
+                class="opt"
+                title="Also search by meaning using a local embedding index"
+                ><input type="checkbox" id="packSemantic" /> Semantic</label
+              >
+              <label
+                class="opt"
+                title="Clean up and add guardrails to your instruction before sending"
+                ><input type="checkbox" id="packRefine" checked /> Refine</label
+              >
+            </div>
+            <div class="pack-budget">
+              <span class="pack-budget-label">Budget</span>
+              <div class="pack-presets">
+                <button type="button" class="pack-preset" data-tokens="4000">
+                  4k
+                </button>
+                <button type="button" class="pack-preset" data-tokens="8000">
+                  8k
+                </button>
+                <button type="button" class="pack-preset" data-tokens="16000">
+                  16k
+                </button>
+                <button type="button" class="pack-preset" data-tokens="32000">
+                  32k
+                </button>
+              </div>
+              <input
+                id="packBudgetSlider"
+                class="pack-slider"
+                type="range"
+                min="1000"
+                max="150000"
+                step="1000"
+                value="8000"
+              />
+              <span id="packBudgetValue" class="pack-budget-value">8000t</span>
+            </div>
+          </div>
+
+          <div class="pack-query-row">
+            <input
+              id="packQuery"
+              class="pack-query"
+              type="text"
+              placeholder="Search code (e.g. function name)…"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button id="packClearBtn" class="ghost-btn small" type="button">
+              Clear
+            </button>
+            <button id="packBuildBtn" class="primary-btn small" type="button">
+              Search
+            </button>
+          </div>
+
+          <div class="pack-meta-row">
+            <div
+              class="pack-meter"
+              role="progressbar"
+              aria-label="Token budget"
+            >
+              <div id="packMeterFill" class="pack-meter-fill"></div>
+            </div>
+            <span id="packBudgetUsed" class="pack-budget-used">0 / 0t</span>
+            <span id="packPreviewMeta" class="search-engine"></span>
+            <span id="packSummary" class="pack-summary"></span>
+            <div
+              id="packPreviewModes"
+              class="preview-modes"
+              role="group"
+              aria-label="Preview mode"
+            >
+              <button
+                type="button"
+                class="preview-mode-btn active"
+                data-mode="rendered"
+              >
+                Rendered
+              </button>
+              <button type="button" class="preview-mode-btn" data-mode="raw">
+                Raw
+              </button>
+            </div>
+          </div>
+
+          <div id="semanticBanner" class="semantic-banner hidden" role="status">
+            <div class="semantic-banner-body">
+              <span class="semantic-banner-icon" aria-hidden="true">✦</span>
+              <div class="semantic-banner-text">
+                <strong id="semanticBannerTitle">Semantic search (beta)</strong>
+                <span id="semanticBannerMsg"
+                  >Find code by meaning, not just keywords.</span
+                >
+              </div>
+            </div>
+            <div id="semanticProgress" class="semantic-progress hidden">
+              <div
+                id="semanticProgressFill"
+                class="semantic-progress-fill"
+              ></div>
+            </div>
+            <div class="semantic-banner-actions">
+              <button
+                id="semanticEnableBtn"
+                class="primary-btn small"
+                type="button"
+              >
+                Enable
+              </button>
+              <button
+                id="semanticLaterBtn"
+                class="ghost-btn small"
+                type="button"
+              >
+                Maybe later
+              </button>
+              <button
+                id="semanticCancelBtn"
+                class="ghost-btn small hidden"
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div id="packMain" class="pack-main">
+            <ul
+              id="packCandidates"
+              class="pack-candidates pack-tree"
+              role="tree"
+              aria-label="Search results"
+            ></ul>
+            <div
+              id="packSplit"
+              class="pack-split"
+              role="separator"
+              aria-orientation="vertical"
+              tabindex="0"
+              aria-label="Resize candidate tree"
+            ></div>
+            <div class="pack-right">
+              <div class="pack-rhead">
+                <div class="pack-tabs" role="tablist">
+                  <button
+                    class="pack-tab active"
+                    type="button"
+                    data-view="evaluate"
+                    role="tab"
+                    aria-selected="true"
+                  >
+                    Evaluate
+                  </button>
+                  <button
+                    class="pack-tab"
+                    type="button"
+                    data-view="pack"
+                    role="tab"
+                    aria-selected="false"
+                  >
+                    Pack<span class="pack-tab-badge" id="packTabBadge"
+                      >0 · 0t</span
+                    >
+                  </button>
+                </div>
+              </div>
+              <div id="packBody" class="pack-body"></div>
+            </div>
+          </div>
+
+          <pre
+            id="packPreview"
+            class="pack-preview raw hidden"
+            aria-label="Context pack preview"
+          ></pre>
+
+          <div class="pack-footer">
+            <div class="prompt-library">
+              <select
+                id="packPromptSelect"
+                class="prompt-select"
+                aria-label="Saved context-pack prompts"
+              >
+                <option value="">Saved prompts…</option>
+              </select>
+              <button
+                id="packPromptUpdateBtn"
+                class="ghost-btn small"
+                type="button"
+              >
+                Update
+              </button>
+              <button
+                id="packPromptSaveAsBtn"
+                class="ghost-btn small"
+                type="button"
+              >
+                Save as…
+              </button>
+              <button
+                id="packPromptRenameBtn"
+                class="ghost-btn small"
+                type="button"
+              >
+                Rename
+              </button>
+              <button
+                id="packPromptDeleteBtn"
+                class="ghost-btn small"
+                type="button"
+              >
+                Delete
+              </button>
+            </div>
+            <div id="packPromptNameRow" class="prompt-name-row hidden">
+              <input
+                id="packPromptName"
+                class="prompt-name-input"
+                type="text"
+                placeholder="Prompt name"
+                spellcheck="false"
+                autocomplete="off"
+              />
+              <button
+                id="packPromptNameSaveBtn"
+                class="primary-btn small"
+                type="button"
+              >
+                Save
+              </button>
+              <button
+                id="packPromptNameCancelBtn"
+                class="ghost-btn small"
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+            <div id="packPromptHint" class="prompt-hint hidden"></div>
+            <textarea
+              id="packPrompt"
+              class="edit-textarea pack-prompt"
+              spellcheck="false"
+              placeholder="Instruction / question (optional)…"
+            ></textarea>
+            <div id="packStatus" class="edit-result-status"></div>
+            <div class="edit-card-actions">
+              <button id="packCopyBtn" class="ghost-btn">Copy</button>
+              <button
+                id="packEditBtn"
+                class="ghost-btn"
+                title="Send whole tagged files to Edit"
+              >
+                Send to Edit →
+              </button>
+              <button
+                id="packSnippetsBtn"
+                class="ghost-btn"
+                title="Send only the packed declarations to Edit"
+              >
+                Send snippets →
+              </button>
+              <button id="packInsertBtn" class="primary-btn">
+                Insert into chat →
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <button
+          id="closePackOverlayBtn"
+          class="icon-btn edit-close"
+          title="Close"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+
+    <!-- Home / universal landing page (launcher) -->
+    <div id="homePage" class="home-page hidden">
+      <div class="home-inner">
+        <h1 class="home-title">LibreIDE</h1>
+        <p class="home-subtitle">
+          Open a chat service, resume a recent conversation, or start from local
+          files.
+        </p>
+
+        <div
+          id="homeServices"
+          class="home-services"
+          role="group"
+          aria-label="Open a chat service"
+        ></div>
+
+        <section id="homeRecents" class="home-recents hidden">
+          <div class="home-recents-head">
+            <span class="home-recents-title">Recent conversations</span>
+            <button id="homeRecentsToggle" class="link-btn" type="button">
+              Hide
+            </button>
+          </div>
+          <ul id="homeRecentsList" class="home-recents-list"></ul>
+        </section>
+
+        <div class="home-actions">
+          <button
+            id="homeContextBtn"
+            class="ghost-btn small"
+            type="button"
+            title="Open the Context pack to add local file context"
+          >
+            + Context
+          </button>
+          <button
+            id="homeSearchBtn"
+            class="ghost-btn small"
+            type="button"
+            title="Search files (Ctrl+Shift+F)"
+          >
+            Search files
+          </button>
+          <button
+            id="homeIdeBtn"
+            class="ghost-btn small"
+            type="button"
+            title="Files &amp; editor (IDE)"
+          >
+            Files &amp; editor (IDE)
+          </button>
+          <button
+            id="homeTerminalBtn"
+            class="ghost-btn small"
+            type="button"
+            title="Open the terminal"
+          >
+            Terminal
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sources & files overlay -->
+    <div id="sourcesPanel" class="hidden">
+      <div class="sources-card">
+        <div class="sources-header">
+          <h2>Sources &amp; files</h2>
+          <div class="sources-header-actions">
+            <input
+              id="sourcesFilter"
+              class="search-input"
+              type="text"
+              placeholder="Filter files…"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button id="addSourceBtn" class="primary-btn small">
+              + Add Folder
+            </button>
+            <button id="closeSourcesBtn" class="icon-btn" title="Close">
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <div class="sources-body">
+          <div class="sources-pane sources-tree-pane">
+            <div class="sources-pane-title">Folders</div>
+            <ul id="sourceTree" class="source-tree"></ul>
+          </div>
+
+          <div class="sources-pane sources-index-pane">
+            <div class="sources-pane-title">
+              Indexed files
+              <span id="sourcesIndexCount" class="sources-count"></span>
+            </div>
+            <div id="pinnedWrap" class="sources-subwrap hidden">
+              <div class="sources-subtitle">Pinned</div>
+              <ul id="pinnedList" class="index-file-list pinned-list"></ul>
+            </div>
+            <ul id="indexFileList" class="index-file-list"></ul>
+          </div>
+        </div>
+
+        <div class="sources-footer">
+          <span id="sourcesStatus">0 files indexed</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Files & editor (IDE view): explorer tree + code editor, opened over chat -->
+    <div id="idePanel" class="hidden">
+      <div class="ide-workspace">
+        <div class="ide-header">
+          <span class="ide-title">Files</span>
+          <div class="ide-quickopen">
+            <input
+              id="ideQuickOpen"
+              class="search-input"
+              type="text"
+              placeholder="Search files by name…"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <ul id="ideQuickResults" class="ide-quick-results hidden"></ul>
+          </div>
+          <button id="closeIdeBtn" class="icon-btn" title="Close (Esc)">
+            ✕
+          </button>
+        </div>
+
+        <div id="ideMain" class="ide-main">
+          <div class="ide-tree-pane">
+            <ul id="ideTree" class="ide-tree"></ul>
+          </div>
+          <div
+            id="ideSplit"
+            class="ide-split"
+            role="separator"
+            aria-orientation="vertical"
+            tabindex="0"
+            aria-label="Resize explorer"
+          ></div>
+          <div class="ide-right">
+            <div id="ideTabs" class="ide-tabs"></div>
+            <div class="editor-header">
+              <span
+                id="ideFileName"
+                class="editor-file-name"
+                title="No file open"
+                >No file open</span
+              >
+              <span
+                id="ideDirty"
+                class="editor-dirty hidden"
+                title="Unsaved changes"
+                >●</span
+              >
+              <span class="editor-header-spacer"></span>
+              <button
+                id="ideSearchBtn"
+                class="icon-btn"
+                title="Find &amp; replace (Ctrl+F)"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+              </button>
+              <button id="ideSaveBtn" class="primary-btn small" disabled>
+                Save
+              </button>
+            </div>
+            <div id="ideEditorContainer" class="ide-editor-container"></div>
+            <div id="ideStatus" class="editor-status"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="editor.bundle.js"></script>
+    <script src="renderer.js"></script>
+  </body>
 </html>

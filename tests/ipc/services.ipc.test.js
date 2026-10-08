@@ -37,7 +37,6 @@ describe('IPC: switch-service', () => {
     const res = await app.invoke('switch-service', 'claude');
     expect(res).toEqual({ success: true, activeService: 'claude' });
     expect(app.readSettings().activeService).toBe('claude');
-    expect(await app.invoke('get-active-service-setting')).toBe('claude');
   });
 });
 
@@ -52,6 +51,7 @@ describe('IPC: get-active-service (URL mapping)', () => {
     expect(await app.invokeAs('https://claude.ai/chat/1', 'get-active-service')).toBe('claude');
     expect(await app.invokeAs('https://chat.qwen.ai/', 'get-active-service')).toBe('qwen');
     expect(await app.invokeAs('https://chat.mistral.ai/', 'get-active-service')).toBe('mistral');
+    expect(await app.invokeAs('https://agent.minimax.io/', 'get-active-service')).toBe('minimax');
     expect(await app.invokeAs('https://chat.minimax.io/', 'get-active-service')).toBe('minimax');
   });
 

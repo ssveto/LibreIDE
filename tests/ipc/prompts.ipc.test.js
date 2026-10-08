@@ -26,15 +26,19 @@ describe('IPC: list-prompts', () => {
 
     const pack = await app.invoke('list-prompts', 'pack');
     expect(pack.prompts.some((p) => p.id === 'pack-explain' && p.builtin)).toBe(true);
+    // The restored general-purpose prompts are pack built-ins.
+    expect(pack.prompts.some((p) => p.id === 'pack-plan' && p.builtin)).toBe(true);
+    expect(pack.prompts.some((p) => p.id === 'pack-teach' && p.builtin)).toBe(true);
     expect(pack.prompts.every((p) => p.scope === 'pack')).toBe(true);
+    // They never leak into the Edit list.
+    expect(edit.prompts.some((p) => p.id === 'pack-plan')).toBe(false);
 
+    // The retired 'general' scope is no longer recognised, so it lists all
+    // prompts rather than erroring.
     const general = await app.invoke('list-prompts', 'general');
     expect(general.ok).toBe(true);
-    expect(general.prompts.some((p) => p.id === 'general-explain' && p.builtin)).toBe(true);
-    expect(general.prompts.every((p) => p.scope === 'general')).toBe(true);
-    // General prompts are context-free; they never leak into the edit/pack lists.
-    expect(edit.prompts.some((p) => p.scope === 'general')).toBe(false);
-    expect(pack.prompts.some((p) => p.scope === 'general')).toBe(false);
+    expect(general.prompts.some((p) => p.id === 'edit-default')).toBe(true);
+    expect(general.prompts.some((p) => p.id === 'pack-explain')).toBe(true);
   });
 });
 
@@ -55,18 +59,29 @@ describe('IPC: save-prompt', () => {
     expect(list.prompts.some((p) => p.id === res.prompt.id)).toBe(true);
   });
 
-  it('creates a general-scope prompt', async () => {
+  it('creates a pack-scope prompt', async () => {
     await boot();
     const res = await app.invoke('save-prompt', {
-      scope: 'general',
+      scope: 'pack',
       name: 'Explain my way',
       text: 'explain it',
     });
     expect(res.ok).toBe(true);
-    expect(res.prompt.scope).toBe('general');
+    expect(res.prompt.scope).toBe('pack');
 
-    const list = await app.invoke('list-prompts', 'general');
+    const list = await app.invoke('list-prompts', 'pack');
     expect(list.prompts.some((p) => p.id === res.prompt.id)).toBe(true);
+  });
+
+  it('coerces the retired general scope to edit', async () => {
+    await boot();
+    const res = await app.invoke('save-prompt', {
+      scope: 'general',
+      name: 'Legacy',
+      text: 'legacy text',
+    });
+    expect(res.ok).toBe(true);
+    expect(res.prompt.scope).toBe('edit');
   });
 
   it('updates an existing prompt by id', async () => {
@@ -159,6 +174,27 @@ describe('IPC: delete-prompt', () => {
 
     const list = await app.invoke('list-prompts', 'edit');
     expect(list.prompts.some((p) => p.id === 'edit-default')).toBe(true);
+  });
+});
+
+describe('IPC: prompt scope migration', () => {
+  it('folds a stored general-scope prompt into pack on load', async () => {
+    app = await launchMain({
+      settings: {
+        activeService: 'deepseek',
+        promptLibrary: [
+          { id: 'p-legacy', scope: 'general', name: 'Legacy', text: 'legacy text' },
+        ],
+      },
+    });
+
+    const pack = await app.invoke('list-prompts', 'pack');
+    const legacy = pack.prompts.find((p) => p.id === 'p-legacy');
+    expect(legacy).toBeTruthy();
+    expect(legacy.scope).toBe('pack');
+
+    const edit = await app.invoke('list-prompts', 'edit');
+    expect(edit.prompts.some((p) => p.id === 'p-legacy')).toBe(false);
   });
 });
 

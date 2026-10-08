@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { FileIndexer } = require('./main/fileIndexer');
-const { TerminalRunner, resolveTerminalCwd } = require('./main/terminal');
+const { TerminalManager, resolveTerminalCwd } = require('./main/terminal');
 const {
   parseEdits,
   validateEdits,
@@ -24,8 +24,6 @@ const { SemanticIndexer } = require('./main/embed/indexer');
 const { safeStorage } = require('electron');
 
 const { attachFileToService } = require('./main/attach/attach-driver');
-const { getAdapter } = require('./main/attach');
-const { submitShortcut } = require('./main/submit');
 const { searchWorkspace } = require('./main/search');
 const {
   buildContextPack,
@@ -37,18 +35,10 @@ const {
 const { expandSourceRename } = require('./main/sourceRename');
 const { formatForChat } = require('./main/redact');
 const {
-  clampEditorWindowBounds,
-  serializeEditorState,
-} = require('./main/editorWindow');
-const {
   clampSidePanelWidth,
   sidePanelWidthFor,
   clampTerminalHeight,
   terminalHeightFor,
-  TERMINAL_TAB_WIDTH,
-  TERMINAL_TAB_HEIGHT,
-  TERMINAL_TAB_MARGIN,
-  TERMINAL_TAB_SHIFT_X,
   TERMINAL_BAR_HEIGHT,
 } = require('./main/layout');
 const { getActiveService } = require('./main/serviceUrl');
@@ -65,7 +55,6 @@ const {
   newChatUrl,
   newChatShortcut,
 } = require('./main/recents');
-const { SERVICE_ORDER, routePrompt } = require('./main/router');
 const {
   makeTab,
   addTab,
@@ -148,7 +137,7 @@ const CLAUDE_URL = 'https://claude.ai';
 const CHATGPT_URL = 'https://chatgpt.com';
 const QWEN_URL = 'https://chat.qwen.ai';
 const MISTRAL_URL = 'https://chat.mistral.ai';
-const MINIMAX_URL = 'https://chat.minimax.io';
+const MINIMAX_URL = 'https://agent.minimax.io';
 
 // Remove the automation flag that marks this as a controlled browser
 //app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
@@ -179,25 +168,8 @@ const TAB_HISTORY_CAP = 40;
 // Native overlay view layered above the chat views; it never resizes them.
 let terminalView = null;
 let terminalOpen = false;
-const terminalRunner = new TerminalRunner();
+const terminalManager = new TerminalManager();
 
-// Detached code-editor window (pop-out). The buffer is hosted either by the
-// main renderer (docked) or by this window (detached); main brokers the
-// two-phase handoff between them.
-let editorWindow = null;
-let editorDetached = false;
-let editorWindowDirty = false;
-let pendingEditorHandoff = null;
-// True once the popout window has consumed `pendingEditorHandoff` (it mounted
-// from it); distinguishes "update the pending handoff" from "push to the live
-// window" when the inline buffer is synced during a popout.
-let pendingEditorHandoffRead = false;
-let editorWindowAllowClose = false;
-let editorWindowBoundsTimer = null;
-let mainClosePending = false;
-// Set while docking so the window's `closed` handler does not tell the main
-// renderer to clear the (just reattached) inline editor.
-let editorSuppressClosedEvent = false;
 const CHAT_URLS = {
   deepseek: DEEPSEEK_URL,
   gemini: GEMINI_URL,
@@ -267,17 +239,12 @@ let settings = {
   refinePrompts: true,
   semanticEnabled: false,
   semanticRerankAlpha: 0.5,
-  editorWindowBounds: null,
   watchResponses: false,
-  // Opt-in: after injecting a prompt into a service composer, also fire its
-  // send action. Off by default because sends are irreversible.
-  autoSubmit: false,
 };
 
-// Prompts always available in the Edit, Context Pack, and Home dropdowns.
+// Prompts always available in the Edit and Context Pack dropdowns.
 // Built-ins cannot be deleted; users add their own on top of these.
-// Scopes: 'edit' (Edit overlay), 'pack' (Context Pack overlay + Home), and
-// 'general' (Home only; context-free instructions).
+// Scopes: 'edit' (Edit overlay) and 'pack' (Context Pack overlay).
 const BUILTIN_PROMPTS = [
   {
     id: 'edit-default',
@@ -307,11 +274,11 @@ const BUILTIN_PROMPTS = [
     text: 'Review the following code for bugs, edge cases, and security issues. Be specific about inputs that break it.',
     builtin: true,
   },
-  // General, context-free instructions. Home lists these alongside the pack
-  // prompts; they are insert-only presets (no management UI yet).
+  // General-purpose instructions. Unlike the three above, these are not tied to
+  // reading or editing code — they apply to whatever context is selected.
   {
-    id: 'general-explain',
-    scope: 'general',
+    id: 'pack-explain-ste',
+    scope: 'pack',
     name: 'Explain (Simplified English + diagrams)',
     text: `Explain the material below in ASD-STE100 Simplified Technical English.
 
@@ -323,8 +290,8 @@ Then add a Mermaid diagram of the main flow, and links to authoritative document
     builtin: true,
   },
   {
-    id: 'general-plan',
-    scope: 'general',
+    id: 'pack-plan',
+    scope: 'pack',
     name: 'Implementation plan',
     text: `Create a step-by-step implementation plan for the following task. Do not write the code yet.
 
@@ -334,8 +301,8 @@ Prefer small, reversible steps over one large change.`,
     builtin: true,
   },
   {
-    id: 'general-debug',
-    scope: 'general',
+    id: 'pack-debug',
+    scope: 'pack',
     name: 'Debug / root cause',
     text: `Help me find the root cause of the following problem. Do not guess a fix before you analyze.
 
@@ -345,8 +312,8 @@ Ask for any information you are missing.`,
     builtin: true,
   },
   {
-    id: 'general-tests',
-    scope: 'general',
+    id: 'pack-tests',
+    scope: 'pack',
     name: 'Write tests',
     text: `Write tests for the following code. Cover the happy path, boundary and edge cases (empty, null, maximum, off-by-one), and error/failure cases.
 
@@ -354,8 +321,8 @@ Match the existing test framework and style. For each test, state in one line wh
     builtin: true,
   },
   {
-    id: 'general-docs',
-    scope: 'general',
+    id: 'pack-docs',
+    scope: 'pack',
     name: 'Document this code',
     text: `Document the following code.
 
@@ -365,8 +332,8 @@ Match the existing documentation style. Do not restate the code; explain intent.
     builtin: true,
   },
   {
-    id: 'general-teach',
-    scope: 'general',
+    id: 'pack-teach',
+    scope: 'pack',
     name: 'Teach me',
     text: `Teach me the subject below from first principles, as if I am new to it.
 
@@ -376,8 +343,8 @@ Use plain language. Define each term the first time you use it.`,
     builtin: true,
   },
   {
-    id: 'general-summarize',
-    scope: 'general',
+    id: 'pack-summarize',
+    scope: 'pack',
     name: 'Summarize',
     text: `Summarize the material below.
 
@@ -387,8 +354,8 @@ Keep it factual. Do not add information that is not in the material.`,
     builtin: true,
   },
   {
-    id: 'general-tradeoffs',
-    scope: 'general',
+    id: 'pack-tradeoffs',
+    scope: 'pack',
     name: 'Tradeoff analysis',
     text: `Analyze the options for the decision below.
 
@@ -398,8 +365,8 @@ Be explicit about your assumptions.`,
     builtin: true,
   },
   {
-    id: 'general-questions',
-    scope: 'general',
+    id: 'pack-questions',
+    scope: 'pack',
     name: 'Ask questions first',
     text: `Before you answer, ask me the questions you need to give a good answer.
 
@@ -464,7 +431,6 @@ try {
     settings.semanticRerankAlpha = 0.5;
   }
   if (typeof settings.watchResponses !== 'boolean') settings.watchResponses = false;
-  if (typeof settings.autoSubmit !== 'boolean') settings.autoSubmit = false;
 } catch {
   // First run: no settings file yet. Bootstrap to a login-free service.
   settings.activeService = BOOTSTRAP_SERVICE;
@@ -484,7 +450,9 @@ function normalizePromptLibrary(raw, legacyEditPrompt) {
     .filter((e) => e && typeof e === 'object' && typeof e.text === 'string')
     .map((e) => ({
       id: typeof e.id === 'string' && e.id ? e.id : `p-${Math.random().toString(36).slice(2, 10)}`,
-      scope: e.scope === 'pack' || e.scope === 'general' ? e.scope : 'edit',
+      // The retired 'general' scope (Home-only presets) folds into 'pack' so
+      // existing user prompts stay reachable in the Context Pack dropdown.
+      scope: e.scope === 'pack' || e.scope === 'general' ? 'pack' : 'edit',
       name: typeof e.name === 'string' && e.name ? e.name : 'Untitled',
       text: e.text,
     }));
@@ -699,6 +667,8 @@ function activateTab(id) {
   if (!tab) return false;
   activeTabId = tab.id;
   if (tab.kind === 'chat') {
+    // Opening/focusing a chat retires the transient Home tab.
+    dismissHomeTab();
     ensureTabView(tab);
     settings.activeService = tab.service;
     saveSettings();
@@ -715,13 +685,7 @@ function createChatTab(service, { activate = true, url = '' } = {}) {
   const tab = makeTab({ service, kind: 'chat', url });
   tabs = addTab(tabs, tab);
   if (activate) {
-    activeTabId = tab.id;
-    ensureTabView(tab);
-    settings.activeService = service;
-    saveSettings();
-    enforceHibernate();
-    layoutChatViews();
-    broadcastRecents();
+    activateTab(tab.id);
   }
   broadcastTabs();
   return tab;
@@ -735,6 +699,16 @@ function switchToService(service) {
     return true;
   }
   return Boolean(createChatTab(service, { activate: true }));
+}
+
+// Home is a transient landing page: once the user opens any chat, the Home tab
+// is dropped (the toolbar Home button recreates it, and closing the last chat
+// reopens it). Home tabs own no WebContentsView, so there is nothing to tear
+// down beyond removing them from the strip.
+function dismissHomeTab() {
+  const before = tabs.length;
+  tabs = tabs.filter((t) => !t || t.kind !== 'home');
+  return tabs.length !== before;
 }
 
 function openHomeTab() {
@@ -920,9 +894,10 @@ function createChatViewForTab(tab) {
   tab.hibernated = false;
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.contentView.addChildView(view);
-    // Re-raise the terminal overlay: addChildView puts the newest view on top.
-    raiseTerminalView();
+    // Add chat views at the bottom of the child z-order so the terminal overlay
+    // (added on top when it opens) is never covered, without the fragile
+    // remove/re-add dance that breaks repaint on Wayland.
+    mainWindow.contentView.addChildView(view, 0);
   }
   return view;
 }
@@ -984,15 +959,32 @@ function setChatViewVisible(visible) {
   layoutChatViews(); 
 }
 
-// ---------- Terminal (command runner) ----------
-// A WebContentsView layered *above* the chat views. Collapsed it is a small
-// "terminal" pill near the bottom-right; expanded it spans the chat area at the
-// bottom with an opaque top bar holding the "terminal ▾" toggle. It overlays
-// chat without ever resizing it.
+// ---------- Terminal (PTY-backed shell) ----------
+// A WebContentsView holding an xterm.js terminal, opened/closed only via the
+// toolbar's Terminal button.
+//
+// On Wayland (Hyprland), hiding a WebContentsView and showing it again never
+// repaints — no matter how it's hidden (detach, 0x0, tiny bounds, setVisible,
+// translate). A *fresh* full-size surface always paints, so the view is
+// destroyed on close and rebuilt on open, and the buffered PTY output is
+// replayed so a reopened terminal shows its scrollback instead of going blank.
+
+// PTY output is buffered (capped) so a freshly-created view can replay the
+// scrollback instead of starting blank.
+const TERMINAL_SCROLLBACK_MAX = 200 * 1024;
+let terminalScrollback = '';
+
+function appendTerminalScrollback(data) {
+  terminalScrollback += data;
+  if (terminalScrollback.length > TERMINAL_SCROLLBACK_MAX) {
+    terminalScrollback = terminalScrollback.slice(-TERMINAL_SCROLLBACK_MAX);
+  }
+}
 
 function createTerminalView() {
   if (terminalView && !terminalView.webContents.isDestroyed()) return terminalView;
 
+  const stale = terminalView;
   terminalView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'terminal-preload.js'),
@@ -1003,25 +995,32 @@ function createTerminalView() {
   });
   if (typeof terminalView.setBackgroundColor === 'function') {
     // Opaque: transparent WebContentsViews fail to composite on some Linux
-    // compositors, which made the launcher vanish. Keep it solid.
+    // compositors. Keep it solid.
     terminalView.setBackgroundColor('#1c1c1e');
   }
   terminalView.webContents.loadFile(path.join(__dirname, 'ui', 'terminal.html'));
   terminalView.webContents.on('did-finish-load', () => {
     layoutTerminalView();
     pushTerminalState();
+    if (typeof terminalView.webContents.invalidate === 'function') {
+      terminalView.webContents.invalidate();
+    }
+    // Restore the scrollback for a recreated view.
+    if (terminalScrollback) sendToTerminal('terminal-data', { data: terminalScrollback });
   });
 
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (stale && typeof mainWindow.contentView.removeChildView === 'function') {
+      try { mainWindow.contentView.removeChildView(stale); } catch {}
+    }
     mainWindow.contentView.addChildView(terminalView);
     layoutTerminalView();
   }
   return terminalView;
 }
 
-// addChildView always appends on top, so any later chat view would cover the
-// terminal. Re-adding it moves it back to the top of the z-order.
-function raiseTerminalView() {
+// Remove the view from the window without destroying its web contents.
+function removeTerminalView() {
   if (!terminalView || terminalView.webContents.isDestroyed()) return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
@@ -1029,63 +1028,60 @@ function raiseTerminalView() {
       mainWindow.contentView.removeChildView(terminalView);
     }
   } catch {}
-  try {
-    mainWindow.contentView.addChildView(terminalView);
-  } catch {}
 }
 
-// Some Linux compositors (e.g. Sway) don't repaint a WebContentsView after it
-// is resized, so the expanded panel stays blank. A 1px size change forces the
-// embedded renderer to recompute layout and paint (same trick as layoutChatViews).
-function nudgeTerminalView() {
-  if (!terminalView || terminalView.webContents.isDestroyed()) return;
-  if (typeof terminalView.getBounds !== 'function' || typeof terminalView.setBounds !== 'function') {
-    return;
-  }
-  const b = terminalView.getBounds();
-  if (b.width < 2 || b.height < 2) return;
-  terminalView.setBounds({ ...b, width: b.width + 1, height: b.height + 1 });
-  setTimeout(() => {
-    if (terminalView && !terminalView.webContents.isDestroyed()) {
-      terminalView.setBounds(b);
-    }
-  }, 24);
+// Tear the view down completely so the next open builds a fresh surface.
+function destroyTerminalView() {
+  if (!terminalView) return;
+  removeTerminalView();
+  try {
+    if (!terminalView.webContents.isDestroyed()) terminalView.webContents.close();
+  } catch {}
+  terminalView = null;
 }
 
 function terminalCwd() {
   return resolveTerminalCwd(settings.sources, os.homedir());
 }
 
-function layoutTerminalView() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!terminalView || terminalView.webContents.isDestroyed()) return;
+// Spawns the shell on first use. A closed panel keeps the session alive, so
+// reopening resumes the same shell. Returns the start result.
+function ensureTerminalSession() {
+  return terminalManager.start({
+    cwd: terminalCwd(),
+    onData: (data) => {
+      appendTerminalScrollback(data);
+      sendToTerminal('terminal-data', { data });
+    },
+    onExit: (info) => {
+      sendToTerminal('terminal-exit', info);
+      pushTerminalState();
+    },
+  });
+}
 
+// Panel geometry: full content width (minus the side panel when visible) at the
+// bottom of the window, with the status bar above the terminal grid.
+function panelBoundsFor() {
   const { width, height } = mainWindow.getContentBounds();
   const reserved = sidePanelVisible ? sidePanelWidthFor(settings.sidePanelWidth, width) : 0;
   const availWidth = Math.max(0, width - reserved);
-
-  if (!terminalOpen) {
-    terminalView.setBounds({
-      x: Math.max(
-        0,
-        availWidth - TERMINAL_TAB_WIDTH - TERMINAL_TAB_MARGIN - TERMINAL_TAB_SHIFT_X
-      ),
-      y: Math.max(0, height - TERMINAL_TAB_HEIGHT - TERMINAL_TAB_MARGIN),
-      width: TERMINAL_TAB_WIDTH,
-      height: TERMINAL_TAB_HEIGHT,
-    });
-    return;
-  }
-
-  // The bar sits above the output and holds the "terminal ▾" toggle.
   const panelHeight = terminalHeightFor(settings.terminalHeight, height);
   const totalHeight = panelHeight + TERMINAL_BAR_HEIGHT;
-  terminalView.setBounds({
+  return {
     x: 0,
     y: Math.max(0, height - totalHeight),
     width: availWidth,
     height: totalHeight,
-  });
+  };
+}
+
+// The view only exists while the panel is open (it is destroyed on close), so
+// it is always sized to the panel.
+function layoutTerminalView() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!terminalView || terminalView.webContents.isDestroyed()) return;
+  terminalView.setBounds(panelBoundsFor());
 }
 
 function terminalState() {
@@ -1098,7 +1094,8 @@ function terminalState() {
         : 860
     ),
     cwd: terminalCwd(),
-    running: terminalRunner.running,
+    running: terminalManager.running,
+    pid: terminalManager.pid,
   };
 }
 
@@ -1116,15 +1113,22 @@ function broadcastTerminalOpen() {
 
 function setTerminalOpen(open) {
   terminalOpen = Boolean(open);
-  if (!terminalView) createTerminalView();
+
+  // Closing destroys the view; building a fresh view on the next open is the
+  // only thing that reliably paints on Wayland.
+  if (!terminalOpen) {
+    destroyTerminalView();
+    broadcastTerminalOpen();
+    return terminalOpen;
+  }
+
+  if (!terminalView || terminalView.webContents.isDestroyed()) createTerminalView();
+  ensureTerminalSession();
   layoutTerminalView();
-  raiseTerminalView();
-  nudgeTerminalView();
   pushTerminalState();
   broadcastTerminalOpen();
-  if (terminalOpen && terminalView && !terminalView.webContents.isDestroyed()) {
-    // Focus the overlay so typing works even when it was opened from the
-    // toolbar rather than by clicking the floating pill.
+  if (terminalView && !terminalView.webContents.isDestroyed()) {
+    // Focus the overlay so typing works when it was opened from the toolbar.
     terminalView.webContents.focus();
   }
   return terminalOpen;
@@ -1282,103 +1286,6 @@ function rerankOptions() {
   return rerankerCache;
 }
 
-// ---------- Detached code editor ----------
-// A real OS window that hosts the code editor when popped out. The chat views
-// live in the main window, so freeing the side-panel strip on detach is all it
-// takes for them to expand.
-
-function focusEditorWindow() {
-  if (!editorWindow || editorWindow.isDestroyed()) return false;
-  try {
-    if (typeof editorWindow.isMinimized === 'function' && editorWindow.isMinimized()) {
-      editorWindow.restore();
-    }
-    editorWindow.show();
-    editorWindow.focus();
-  } catch {}
-  return true;
-}
-
-function editorWindowBoundsOrNull() {
-  if (!editorWindow || editorWindow.isDestroyed()) return settings.editorWindowBounds || null;
-  try {
-    return clampEditorWindowBounds(editorWindow.getBounds());
-  } catch {
-    return settings.editorWindowBounds || null;
-  }
-}
-
-function requestEditorWindowClose() {
-  if (!editorWindow || editorWindow.isDestroyed()) return;
-  try {
-    editorWindow.webContents.send('editor-window-request-close');
-  } catch {}
-}
-
-function createEditorWindow() {
-  if (editorWindow && !editorWindow.isDestroyed()) return editorWindow;
-
-  editorWindowAllowClose = false;
-  editorSuppressClosedEvent = false;
-  const bounds = clampEditorWindowBounds(settings.editorWindowBounds) || {};
-
-  editorWindow = new BrowserWindow({
-    ...(bounds.x != null ? { x: bounds.x } : {}),
-    ...(bounds.y != null ? { y: bounds.y } : {}),
-    width: bounds.width || 760,
-    height: bounds.height || 800,
-    minWidth: 360,
-    minHeight: 320,
-    title: 'LibreIDE — Editor',
-    backgroundColor: '#1c1c1e',
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'editor-preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-
-  editorWindow.loadFile(path.join(__dirname, 'ui', 'editor-window.html'));
-
-  const persistBounds = () => {
-    if (!editorWindow || editorWindow.isDestroyed()) return;
-    clearTimeout(editorWindowBoundsTimer);
-    editorWindowBoundsTimer = setTimeout(() => {
-      settings.editorWindowBounds = editorWindowBoundsOrNull();
-      saveSettings();
-    }, 300);
-  };
-  editorWindow.on('resize', persistBounds);
-  editorWindow.on('move', persistBounds);
-
-  // OS close / Cmd-W / the window's ✕: ask the renderer to confirm discarding
-  // unsaved changes before tearing the window down.
-  editorWindow.on('close', (event) => {
-    if (editorWindowAllowClose) return;
-    event.preventDefault();
-    requestEditorWindowClose();
-  });
-
-  editorWindow.on('closed', () => {
-    const suppress = editorSuppressClosedEvent;
-    editorSuppressClosedEvent = false;
-    editorWindow = null;
-    editorDetached = false;
-    editorWindowDirty = false;
-    pendingEditorHandoff = null;
-    if (!suppress && mainWindow && !mainWindow.isDestroyed()) {
-      try { mainWindow.webContents.send('editor-closed'); } catch {}
-    }
-    if (mainClosePending) {
-      mainClosePending = false;
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
-    }
-  });
-
-  return editorWindow;
-}
-
 // ---------- Edit-mode state ----------
 let editMode = false;
 const editSet = new Set();                       
@@ -1410,38 +1317,22 @@ function createWindow() {
   // from the toolbar's service dropdown / + button, or by submitting a prompt.
   openHomeTab();
 
-  // Layer the terminal overlay above the (already-added) chat views.
-  createTerminalView();
+  // The terminal view is built lazily on first open (a fresh surface each time
+  // it is shown), so nothing to create here.
 
   mainWindow.on('resize', updateViewBounds);
   mainWindow.on('maximize', updateViewBounds);
   mainWindow.on('unmaximize', updateViewBounds);
   mainWindow.on('show', updateViewBounds);
 
-  // Quitting with a dirty detached buffer must not silently discard it. Hold the
-  // main window open, surface the editor window, and let its discard prompt
-  // resolve; once the editor window closes, mainWindow.close() runs again.
-  mainWindow.on('close', (event) => {
-    if (mainClosePending) return;
-    if (editorDetached && editorWindowDirty && editorWindow && !editorWindow.isDestroyed()) {
-      event.preventDefault();
-      mainClosePending = true;
-      focusEditorWindow();
-      requestEditorWindowClose();
-    }
-  });
-
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
-    // Re-add the terminal overlay now that the window is mapped so it gets a
-    // fresh input region (Wayland applies a view's input region on next frame).
-    raiseTerminalView();
     // Delay slightly to ensure window DPI scaling has stabilized
     [0, 40, 150, 400, 800].forEach((ms) => setTimeout(updateViewBounds, ms));
   });
 
   mainWindow.on('closed', () => {
-    terminalRunner.killAll();
+    terminalManager.dispose();
     for (const tab of tabs) {
       try {
         if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
@@ -1455,17 +1346,6 @@ function createWindow() {
       }
     } catch {}
     terminalView = null;
-    // Tear the detached editor down with the main window (never block quit here;
-    // the dirty-buffer guard above already ran).
-    mainClosePending = false;
-    if (editorWindow && !editorWindow.isDestroyed()) {
-      editorWindowAllowClose = true;
-      editorSuppressClosedEvent = true;
-      try { editorWindow.destroy(); } catch {}
-    }
-    editorWindow = null;
-    editorDetached = false;
-    editorWindowDirty = false;
     mainWindow = null;
   });
 }
@@ -1786,16 +1666,6 @@ ipcMain.handle('set-semantic-enabled', (_e, on) => {
   settings.semanticEnabled = Boolean(on);
   saveSettings();
   return settings.semanticEnabled;
-});
-
-// ---------- IPC: Home auto-submit toggle ----------
-
-ipcMain.handle('get-auto-submit', () => settings.autoSubmit === true);
-
-ipcMain.handle('set-auto-submit', (_e, on) => {
-  settings.autoSubmit = Boolean(on);
-  saveSettings();
-  return settings.autoSubmit;
 });
 
 ipcMain.handle('get-semantic-rerank-alpha', () => (
@@ -2194,7 +2064,7 @@ ipcMain.handle('reset-edit-prompt', () => {
 
 // Built-ins first (in a stable order), then user prompts, filtered by scope.
 ipcMain.handle('list-prompts', (_e, scope) => {
-  const want = scope === 'pack' || scope === 'edit' || scope === 'general' ? scope : null;
+  const want = scope === 'pack' || scope === 'edit' ? scope : null;
   const builtins = BUILTIN_PROMPTS
     .filter((p) => !want || p.scope === want)
     .map((p) => ({ ...p }));
@@ -2205,7 +2075,7 @@ ipcMain.handle('list-prompts', (_e, scope) => {
 });
 
 ipcMain.handle('save-prompt', (_e, payload = {}) => {
-  const scope = payload.scope === 'pack' || payload.scope === 'general' ? payload.scope : 'edit';
+  const scope = payload.scope === 'pack' ? 'pack' : 'edit';
   const name = typeof payload.name === 'string' && payload.name.trim()
     ? payload.name.trim()
     : 'Untitled';
@@ -2611,138 +2481,6 @@ async function insertIntoWc(wc, text, { skipIfPresent = false } = {}) {
   }
 }
 
-// True once a visible, editable composer exists in the page. Mirrors the input
-// detection used by the insertion script.
-const COMPOSER_READY_JS = `(() => {
-  ${DEEP_QUERY_HELPERS}
-  return __composerCandidates().length > 0;
-})()`;
-
-// Poll until the freshly-opened tab has a usable composer, then (for services
-// that need it) fire the new-chat shortcut. Bounded so it can never hang.
-const newChatShortcutFired = new WeakSet();
-async function waitForComposer(wc, service, timeoutMs = 8000) {
-  const deadline = Date.now() + timeoutMs;
-  const shortcut = newChatShortcut(service);
-  let ready = false;
-  while (Date.now() < deadline) {
-    try {
-      const r = await wc.executeJavaScript(COMPOSER_READY_JS, true);
-      // `null`/`undefined` means readiness cannot be verified (e.g. test stub).
-      if (r === true || r == null) { ready = true; break; }
-    } catch {
-      // A freshly created view may not have a frame yet (or is swapping it mid
-      // navigation). That is *not* readiness — keep polling until the deadline.
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  if (ready && shortcut && typeof wc.sendInputEvent === 'function' &&
-      !newChatShortcutFired.has(wc)) {
-    newChatShortcutFired.add(wc);
-    try {
-      if (typeof wc.focus === 'function') wc.focus();
-      const key = { keyCode: shortcut.keyCode, modifiers: shortcut.modifiers };
-      wc.sendInputEvent({ type: 'keyDown', ...key });
-      wc.sendInputEvent({ type: 'keyUp', ...key });
-      await new Promise((r) => setTimeout(r, 250));
-    } catch {}
-  }
-  return ready;
-}
-
-// Insert `text` and keep at it until the composer has held it for a short settle
-// window. Freshly opened SPAs often render a skeleton composer that is replaced
-// (wiping anything typed into it) once the app hydrates; a one-shot insert lands
-// in the skeleton and the real chat ends up empty. Waiting for stability makes
-// the insert survive that re-render.
-async function submitPromptInsert(wc, service, text, timeoutMs = 8000) {
-  const deadline = Date.now() + timeoutMs;
-  const SETTLE_MS = 700;
-  let stableSince = 0;
-  let inserted = { ok: false };
-
-  while (Date.now() < deadline) {
-    const present = await composerContainsText(wc, text);
-    if (present == null) {
-      // Unverifiable (test stub): fall back to a single insert and trust it.
-      return inserted.ok ? inserted : insertIntoWc(wc, text);
-    }
-    if (!present) {
-      stableSince = 0;
-      await waitForComposer(wc, service, 3000);
-      inserted = await insertIntoWc(wc, text, { skipIfPresent: true });
-      await new Promise((r) => setTimeout(r, 200));
-      continue;
-    }
-    if (!stableSince) stableSince = Date.now();
-    if (Date.now() - stableSince >= SETTLE_MS) {
-      return { ok: true, method: inserted.method };
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  if (inserted.ok) return { ok: true, method: inserted.method };
-  return { ok: false, error: 'Prompt did not stick in the chat composer' };
-}
-
-// Confirm a synthetic send landed by watching for the composer to stop holding
-// `text`. Returns true when the text is gone (or the page cannot be inspected,
-// e.g. the test stub), false on timeout so the caller can fall back to prefill.
-async function waitForComposerCleared(wc, text, timeoutMs = 2500) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const present = await composerContainsText(wc, text);
-    if (present !== true) return true; // gone, or unverifiable
-    await new Promise((r) => setTimeout(r, 120));
-  }
-  return false;
-}
-
-// Fire the service composer's send action after a successful insert. Ordered:
-// (1) an adapter's explicit submit hook; (2) a per-service shortcut override;
-// (3) the default Return key. Then confirm the composer cleared; if it did not,
-// report failure so the caller leaves the text in place for a manual send.
-async function autoSubmitComposer(wc, service, text) {
-  if (!wc || (wc.isDestroyed && wc.isDestroyed())) {
-    return { ok: false, error: 'Chat view not available' };
-  }
-  // Let the SPA commit the injected text into its own state first.
-  await new Promise((r) => setTimeout(r, 150));
-
-  const adapter = getAdapter(service);
-  if (adapter && typeof adapter.submit === 'function') {
-    try {
-      const r = await adapter.submit(wc);
-      if (r && r.ok) {
-        const cleared = await waitForComposerCleared(wc, text);
-        return cleared
-          ? { ok: true }
-          : { ok: false, error: 'Composer still holds the prompt' };
-      }
-      if (r && r.error) return { ok: false, error: r.error };
-    } catch {
-      // Fall through to the generic key path.
-    }
-  }
-
-  if (typeof wc.sendInputEvent !== 'function') {
-    return { ok: false, error: 'auto-submit unsupported' };
-  }
-  if (typeof wc.focus === 'function') {
-    try { wc.focus(); } catch {}
-  }
-  const key = submitShortcut(service) || { keyCode: 'Return' };
-  try {
-    wc.sendInputEvent({ type: 'keyDown', ...key });
-    wc.sendInputEvent({ type: 'keyUp', ...key });
-  } catch (err) {
-    return { ok: false, error: err.message || String(err) };
-  }
-  const cleared = await waitForComposerCleared(wc, text);
-  return cleared
-    ? { ok: true }
-    : { ok: false, error: 'Composer still holds the prompt' };
-}
-
 ipcMain.handle('insert-into-chat', async (_e, payload) => {
   // Back-compat: a bare string inserts verbatim. An object may request
   // sanitization (redact + summarize) for app-generated payloads.
@@ -2952,8 +2690,6 @@ ipcMain.handle('switch-service', async (_e, service) => {
   return { success: true, activeService: service };
 });
 
-ipcMain.handle('get-active-service-setting', () => settings.activeService);
-
 // ---------- IPC: Tabs (Home + browser-style strip) ----------
 
 ipcMain.handle('tabs-list', () => ({ tabs: tabsPayload() }));
@@ -2987,88 +2723,6 @@ ipcMain.handle('tab-close', (_e, id) => {
 });
 
 ipcMain.handle('get-tab-history', () => ({ items: tabHistoryPayload() }));
-
-ipcMain.handle('route-prompt', (_e, payload = {}) => {
-  const prompt = typeof payload === 'string' ? payload : payload.prompt;
-  const fallback = (payload && payload.fallback) || settings.activeService;
-  return { ok: true, ...routePrompt(prompt || '', { available: SERVICE_ORDER, fallback }) };
-});
-
-// Resolve the service, turn the active Home tab (or a new tab) into a chat,
-// wait for its composer, then insert the combined pack + prompt (insert-only).
-ipcMain.handle('submit-prompt', async (_e, payload = {}) => {
-  const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
-  const packText = typeof payload.packText === 'string' ? payload.packText : '';
-  const combined = [packText, prompt].filter((s) => s && s.trim()).join('\n\n').trim();
-  if (!combined) return { ok: false, error: 'Nothing to send', tabs: tabsPayload() };
-
-  const requested = payload.service && payload.service !== 'auto' ? payload.service : null;
-  let service = requested;
-  let reason = requested ? 'chosen service' : '';
-  if (!service) {
-    const r = routePrompt(prompt || packText, { available: SERVICE_ORDER, fallback: settings.activeService });
-    service = r.service;
-    reason = r.reason;
-  }
-  if (!CHAT_URLS[service]) {
-    return { ok: false, error: `Unknown service: ${service}`, tabs: tabsPayload() };
-  }
-
-  let tab = activeTab();
-  if (!tab || tab.kind !== 'home') {
-    tab = createChatTab(service, { activate: true });
-  } else {
-    // The Home tab navigates into the chat in place.
-    tab.kind = 'chat';
-    tab.service = service;
-    tab.url = '';
-    tab.hibernated = false;
-    activeTabId = tab.id;
-    ensureTabView(tab);
-    settings.activeService = service;
-    saveSettings();
-    enforceHibernate();
-    layoutChatViews();
-    broadcastRecents();
-    broadcastTabs();
-  }
-  if (!tab) return { ok: false, error: 'Could not open a chat tab', tabs: tabsPayload() };
-
-  const wc = viewForTab(tab);
-  if (!wc) return { ok: false, error: 'Chat view unavailable', tabs: tabsPayload() };
-
-  const res = await submitPromptInsert(wc, service, combined);
-  if (!res || !res.ok) {
-    return {
-      ok: false,
-      service,
-      reason,
-      error: (res && res.error) || 'Insert failed',
-      tabs: tabsPayload(),
-    };
-  }
-
-  // Opt-in: also fire the service's send action. A failed auto-submit is not a
-  // hard error — the prompt is already sitting in the composer, so the user can
-  // send it manually.
-  let submitted = false;
-  let submitError = null;
-  if (settings.autoSubmit === true) {
-    const sub = await autoSubmitComposer(wc, service, combined);
-    submitted = Boolean(sub && sub.ok);
-    submitError = (sub && sub.error) || null;
-  }
-
-  return {
-    ok: true,
-    service,
-    reason,
-    submitted,
-    submitError,
-    error: submitted || !settings.autoSubmit ? undefined : submitError,
-    tabs: tabsPayload(),
-  };
-});
 
 // ---------- IPC: Quick bar (new chat + recent conversations) ----------
 
@@ -3166,165 +2820,6 @@ ipcMain.handle('get-side-panel-width', () => {
   return sidePanelWidthFor(settings.sidePanelWidth, width);
 });
 
-// ---------- IPC: Detached code editor ----------
-
-// Phase 1 of a pop-out: stash the buffer and open the window. The window calls
-// editor-window-ready once its CodeMirror view is mounted, and main then acks
-// the main renderer so it can safely unmount the inline editor (phase 2).
-ipcMain.handle('editor-popout', (_e, state = {}) => {
-  try {
-    pendingEditorHandoff = serializeEditorState(state);
-    pendingEditorHandoffRead = false;
-    createEditorWindow();
-    focusEditorWindow();
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err.message || String(err) };
-  }
-});
-
-// The inline editor stays live until the popout acks. If the user typed there
-// in the meantime, this reconciles the newest buffer: before the window has
-// consumed the handoff, replace it; afterwards, load it into the mounted view.
-ipcMain.handle('editor-popout-sync', (_e, state = {}) => {
-  const hasWindow = editorWindow && !editorWindow.isDestroyed();
-  if (!pendingEditorHandoff && !hasWindow) return { ok: false, error: 'No editor window' };
-  const serialized = serializeEditorState(state);
-  if (!pendingEditorHandoffRead) {
-    pendingEditorHandoff = serialized;
-    return { ok: true };
-  }
-  if (editorWindow && !editorWindow.isDestroyed()) {
-    editorWindow.webContents.send('editor-window-load', {
-      path: serialized.path,
-      content: serialized.content,
-      dirty: serialized.dirty,
-      cursor: serialized.cursor || { line: 1, col: 1 },
-    });
-    editorWindowDirty = serialized.dirty === true;
-    return { ok: true };
-  }
-  return { ok: false, error: 'No editor window' };
-});
-
-ipcMain.handle('editor-window-initial-state', () => {
-  pendingEditorHandoffRead = true;
-  return pendingEditorHandoff
-    || { path: null, content: '', dirty: false, cursor: { line: 1, col: 1 }, scroll: { top: 0, left: 0 } };
-});
-
-ipcMain.handle('editor-window-ready', () => {
-  editorDetached = true;
-  const initial = pendingEditorHandoff || {};
-  editorWindowDirty = initial.dirty === true;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      mainWindow.webContents.send('editor-popout-ack', { path: initial.path || null });
-    } catch {}
-  }
-  return { ok: true };
-});
-
-ipcMain.handle('editor-window-state', (_e, state = {}) => {
-  editorWindowDirty = Boolean(state && state.dirty);
-  return true;
-});
-
-// Route an "open in editor" request to the detached window (used while popped
-// out). Main reads the file so the window does not need its own read bridge.
-ipcMain.handle('editor-open-file', async (_e, filePath, line) => {
-  if (!editorWindow || editorWindow.isDestroyed()) return { ok: false, error: 'No editor window' };
-  try {
-    const abs = path.resolve(filePath);
-    if (!isInsideWorkspace(abs, allSourcePaths())) {
-      return { ok: false, error: 'Path outside workspace' };
-    }
-    const stat = await fs.promises.stat(abs);
-    if (stat.size > MAX_SAVE_FILE_BYTES) {
-      return { ok: false, error: 'File too large to open (>10 MB)' };
-    }
-    const content = await fs.promises.readFile(abs, 'utf-8');
-    // `line` is 1-based; the window clamps it. No `scroll`, so the window
-    // centers the requested line instead of restoring a stale viewport.
-    editorWindow.webContents.send('editor-window-load', {
-      path: abs,
-      content,
-      dirty: false,
-      cursor: { line: Math.max(1, Number(line) || 1), col: 1 },
-    });
-    focusEditorWindow();
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err.message || String(err) };
-  }
-});
-
-ipcMain.handle('editor-save', async (_e, payload = {}) => {
-  try {
-    const { filePath, content } = payload;
-    if (typeof filePath !== 'string' || typeof content !== 'string') {
-      return { ok: false, error: 'Invalid payload' };
-    }
-    const abs = path.resolve(filePath);
-    if (!isInsideWorkspace(abs, allSourcePaths())) {
-      return { ok: false, error: 'Path outside workspace' };
-    }
-    if (Buffer.byteLength(content, 'utf8') > MAX_SAVE_FILE_BYTES) {
-      return { ok: false, error: 'Content too large to save (>10 MB)' };
-    }
-    const stat = await fs.promises.stat(abs).catch(() => null);
-    if (!stat || !stat.isFile()) return { ok: false, error: 'Target is not a file' };
-    await fs.promises.writeFile(abs, content, 'utf-8');
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-});
-
-// Phase 1 of a dock: hand the buffer back to the main renderer. The window is
-// not closed until the renderer acks (editor-dock-ack) that its inline editor
-// is mounted, so a stalled IPC never loses the buffer.
-ipcMain.handle('editor-dock', (_e, state = {}) => {
-  const serialized = serializeEditorState(state);
-  editorWindowDirty = serialized.dirty;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try { mainWindow.webContents.send('editor-reattach', serialized); } catch {}
-  }
-  return { ok: true };
-});
-
-ipcMain.handle('editor-dock-ack', () => {
-  editorDetached = false;
-  editorWindowDirty = false;
-  editorSuppressClosedEvent = true;
-  if (editorWindow && !editorWindow.isDestroyed()) {
-    editorWindowAllowClose = true;
-    editorWindow.close();
-  }
-  return { ok: true };
-});
-
-ipcMain.handle('editor-window-confirm-close', () => {
-  editorWindowAllowClose = true;
-  editorWindowDirty = false;
-  if (editorWindow && !editorWindow.isDestroyed()) editorWindow.close();
-  return true;
-});
-
-// The user dismissed the discard prompt during a quit; cancel the pending
-// main-window close so it does not fire when the editor is closed later.
-ipcMain.handle('editor-window-cancel-close', () => {
-  mainClosePending = false;
-  return true;
-});
-
-ipcMain.handle('editor-focus', () => focusEditorWindow());
-
-ipcMain.handle('editor-state', () => ({
-  detached: editorDetached,
-  open: Boolean(editorWindow && !editorWindow.isDestroyed()),
-}));
-
 // ---------- IPC: Terminal ----------
 
 function sendToTerminal(channel, payload) {
@@ -3345,29 +2840,32 @@ ipcMain.handle('terminal-set-height', (_e, height, persist = true) => {
   settings.terminalHeight = clampTerminalHeight(height, winHeight);
   if (persist) saveSettings();
   layoutTerminalView();
-  nudgeTerminalView();
   pushTerminalState();
   return settings.terminalHeight;
 });
 
-ipcMain.handle('terminal-run', (_e, payload = {}) => {
-  if (!terminalView) createTerminalView();
-  const result = terminalRunner.run(payload.command, {
-    cwd: terminalCwd(),
-    onData: (stream, data) => sendToTerminal('terminal-output', { stream, data }),
-    onExit: (info) => {
-      sendToTerminal('terminal-exit', info);
-      pushTerminalState();
-    },
-  });
-  if (result.ok) pushTerminalState();
-  return result;
+// Keystrokes from the xterm view -> PTY. `send` (not invoke) keeps latency low.
+ipcMain.on('terminal-input', (_e, payload = {}) => {
+  if (typeof payload.data === 'string') terminalManager.write(payload.data);
 });
 
-ipcMain.handle('terminal-kill', () => {
-  const killed = terminalRunner.kill();
+// xterm reports the fitted grid so the shell agrees on the terminal size.
+ipcMain.on('terminal-resize', (_e, payload = {}) => {
+  const cols = Number(payload.cols);
+  const rows = Number(payload.rows);
+  if (Number.isFinite(cols) && Number.isFinite(rows)) {
+    terminalManager.resize(cols, rows);
+  }
+});
+
+// Tear the shell down and start a fresh one (keeps the panel open).
+ipcMain.handle('terminal-restart', () => {
+  terminalManager.dispose();
+  terminalScrollback = '';
+  if (!terminalView || terminalView.webContents.isDestroyed()) createTerminalView();
+  const result = ensureTerminalSession();
   pushTerminalState();
-  return killed;
+  return result;
 });
 
 ipcMain.handle('save-credentials', (_e, { service, email, password }) => {
@@ -3488,15 +2986,14 @@ if (TEST_MODE) {
         return { [at.service]: at.view.getBounds() };
       })(),
       terminalOpen,
+      terminalRunning: terminalManager.running,
+      terminalPid: terminalManager.pid,
       terminalBounds:
         terminalView &&
         !terminalView.webContents.isDestroyed() &&
         typeof terminalView.getBounds === 'function'
           ? terminalView.getBounds()
           : null,
-      editorDetached,
-      editorWindowOpen: Boolean(editorWindow && !editorWindow.isDestroyed()),
-      editorWindowDirty,
     }),
     fixtures: () => CHAT_URLS,
     resize: (width, height) => {

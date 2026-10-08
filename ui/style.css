@@ -188,6 +188,7 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
+  margin-left: 75px;
   flex: 0 1 auto;
   min-width: 0;
   overflow-x: auto;
@@ -1054,32 +1055,6 @@ body {
   flex: 1;
 }
 
-/* Dock / pop-out toggle: `<=` to detach, `=>` to reattach. */
-.editor-arrow-btn {
-  flex-shrink: 0;
-  min-width: 32px;
-  height: 26px;
-  padding: 0 6px;
-  background: transparent;
-  border: 1px solid transparent;
-  color: #c7c7cc;
-  border-radius: 6px;
-  cursor: pointer;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  line-height: 1;
-  transition:
-    background 0.15s,
-    color 0.15s,
-    border-color 0.15s;
-}
-
-.editor-arrow-btn:hover {
-  background: #2c2c2e;
-  color: #ffffff;
-  border-color: #3a3a3c;
-}
-
 .primary-btn {
   padding: 9px 16px;
   background: #0a84ff;
@@ -1433,6 +1408,328 @@ body {
   color: #8e8e93;
 }
 
+/* ---------- Files & editor (IDE view) ---------- */
+
+#idePanel {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+#idePanel.hidden {
+  display: none;
+}
+
+.ide-workspace {
+  display: flex;
+  flex-direction: column;
+  width: 96vw;
+  max-width: 1600px;
+  height: 92vh;
+  padding: 14px 18px;
+  background: #2c2c2e;
+  border: 1px solid #3a3a3c;
+  border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+.ide-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.ide-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #f5f5f7;
+  flex-shrink: 0;
+}
+
+.ide-quickopen {
+  position: relative;
+  flex: 1;
+  max-width: 460px;
+}
+
+/* The quick-open field caps at 460px, so reserve the remaining width for the
+   close button to keep it pinned to the header's top-right corner. */
+#closeIdeBtn {
+  margin-left: auto;
+}
+
+.ide-quick-results {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: #1c1c1e;
+  border: 1px solid #3a3a3c;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  max-height: 320px;
+  overflow-y: auto;
+  z-index: 20;
+}
+
+.ide-quick-results.hidden {
+  display: none;
+}
+
+.ide-quick-results li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ide-quick-results li:hover,
+.ide-quick-results li.active {
+  background: #2c2c2e;
+}
+
+.ide-quick-results .ide-quick-name {
+  color: #f5f5f7;
+  flex-shrink: 0;
+}
+
+.ide-quick-results .ide-quick-dir {
+  color: #636366;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ide-quick-empty {
+  padding: 10px;
+  font-size: 12px;
+  color: #636366;
+  text-align: center;
+}
+
+.ide-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--ide-tree-w, 320px) 6px minmax(0, 1fr);
+  background: #1c1c1e;
+  border: 1px solid #3a3a3c;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.ide-tree-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ide-tree {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+  flex: 1;
+  overflow: auto;
+}
+
+.ide-split {
+  background: #2c2c2e;
+  cursor: col-resize;
+  transition: background 0.1s ease;
+}
+
+.ide-split:hover,
+.ide-split.on {
+  background: #0a84ff;
+}
+
+.ide-right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ide-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 5px 6px 0;
+  background: #1c1c1e;
+  border-bottom: 1px solid #2c2c2e;
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+
+.ide-tabs:empty {
+  display: none;
+}
+
+.ide-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 12px;
+  max-width: 200px;
+  border: 1px solid #2c2c2e;
+  border-bottom: none;
+  border-radius: 7px 7px 0 0;
+  background: #171719;
+  color: #a1a1a6;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ide-tab:hover {
+  background: #242427;
+}
+
+.ide-tab.active {
+  background: #2c2c2e;
+  color: #f5f5f7;
+  border-color: #3a3a3c;
+}
+
+.ide-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ide-tab-dirty {
+  flex-shrink: 0;
+  color: #ff9f0a;
+  font-size: 10px;
+}
+
+.ide-tab-close {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #8e8e93;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ide-tab-close:hover {
+  background: #3a3a3c;
+  color: #f5f5f7;
+}
+
+.ide-editor-container {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #1c1c1e;
+  user-select: text;
+}
+
+.ide-editor-tab {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+
+.ide-editor-tab.active {
+  display: block;
+}
+
+.ide-editor-container .cm-editor {
+  height: 100%;
+  font-size: 12.5px;
+}
+
+.ide-editor-container .cm-scroller {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.5;
+}
+
+/* In-file search & replace panel (Ctrl+F) inside the IDE editor. */
+.ide-editor-container .cm-panel.cm-search {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.ide-editor-container .cm-panel.cm-search .cm-textfield {
+  background: #1c1c1e;
+  color: #f5f5f7;
+  border: 1px solid #3a3a3c;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 12px;
+  outline: none;
+}
+
+.ide-editor-container .cm-panel.cm-search .cm-textfield:focus {
+  border-color: #0a84ff;
+}
+
+.ide-editor-container .cm-panel.cm-search .cm-button {
+  background: #3a3a3c;
+  background-image: none;
+  color: #f5f5f7;
+  border: 1px solid #4a4a4c;
+  border-radius: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.ide-editor-container .cm-panel.cm-search .cm-button:hover {
+  background: #48484a;
+}
+
+.ide-editor-container .cm-panel.cm-search .cm-button:active {
+  background: #0a84ff;
+  border-color: #0a84ff;
+}
+
+.ide-editor-container .cm-panel.cm-search label {
+  color: #c7c7cc;
+  font-size: 11px;
+}
+
+.ide-editor-container .cm-panel.cm-search [name='close'] {
+  color: #c7c7cc;
+  font-size: 16px;
+}
+
+.ide-editor-container .cm-panel.cm-search [name='close']:hover {
+  color: #ffffff;
+}
+
+/* The IDE tree rows are click-to-open; give them a clearer hover affordance. */
+.ide-tree .source-row {
+  cursor: pointer;
+}
+
 /* ---------- Edit workspace (floating two-card modal) ---------- */
 
 #editOverlay,
@@ -1612,6 +1909,11 @@ body {
 
 .ghost-btn:hover {
   background: #48484a;
+}
+
+.ghost-btn.active {
+  background: #0a84ff;
+  color: #ffffff;
 }
 
 .ghost-btn.small {
@@ -2131,16 +2433,6 @@ body {
   color: #f2f2f7;
 }
 
-.pack-file-ranges {
-  flex: 0 1 auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
-  color: #636366;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Declaration row: label + actions on one line, highlighted code beneath. */
 .pack-candidate-row {
   display: flex;
@@ -2425,12 +2717,8 @@ body {
   margin: 0;
 }
 
-/* Tick boxes left, Rendered/Raw in the middle, token budget right. */
-.pack-controls #packPreviewModes {
-  margin-left: auto;
-  margin-right: auto;
-}
-
+/* Tick boxes left, token budget right; the Rendered/Raw toggle lives in the
+   meta row below (see .pack-meta-row #packPreviewModes). */
 .pack-controls .pack-budget {
   margin-left: auto;
 }
@@ -2466,6 +2754,11 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: #a1a1a6;
+}
+
+/* Rendered/Raw toggle pinned to the right of the token-usage line. */
+.pack-meta-row #packPreviewModes {
+  margin-left: auto;
 }
 
 .pack-meta-row .pack-summary {
@@ -2601,28 +2894,6 @@ body {
 .pack-eval-sym {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #5e9eff;
-}
-
-.pack-why {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: #d1d1d6;
-  background: #171719;
-  border-left: 2px solid #ff9f0a;
-  border-radius: 4px;
-  padding: 6px 10px;
-}
-
-.pack-why-key {
-  flex: none;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-  font-weight: 700;
-  color: #ff9f0a;
 }
 
 .pack-eval-ctl {
@@ -2853,6 +3124,12 @@ body {
   -webkit-app-region: no-drag;
 }
 
+/* While a docked side panel (Search / Code editor) is open, shrink the Home
+   page so it sits beside the panel instead of being covered by it. */
+body.side-panel-open .home-page {
+  right: var(--side-panel-width, 0px);
+}
+
 .home-inner {
   flex: 1 1 auto;
   min-height: 0;
@@ -2965,98 +3242,50 @@ body {
   padding: 0;
 }
 
-.home-prompt-wrap {
-  position: relative;
-  flex: 0 0 auto;
+/* Fixed launcher grid: one button per service. */
+.home-services {
   width: 100%;
-  /* Prompt is the narrower reference: the pack above is ~20% wider. */
   max-width: 1000px;
   align-self: center;
   box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.home-prompt {
-  width: 100%;
-  box-sizing: border-box;
-  resize: none;
-  min-height: 72px;
-  max-height: 160px;
-  overflow-y: auto;
-  /* Extra bottom room so typed text never slides under the send button. */
-  padding: 14px 16px 52px;
+.home-service-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 14px;
   background: #232325;
   border: 1px solid #3a3a3c;
   border-radius: 10px;
   color: #f5f5f7;
-  font-size: 14px;
-  line-height: 1.5;
-  font-family: inherit;
-  outline: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.home-prompt:focus {
-  border-color: #0a84ff;
+.home-service-btn:hover {
+  background: #2c2c2e;
+  border-color: #48484a;
 }
 
-.home-send-btn {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
+.home-service-btn:focus-visible {
+  outline: 2px solid #0a84ff;
+  outline-offset: 1px;
 }
 
-.home-controls {
+.home-actions {
   display: flex;
-  align-items: center;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 10px;
-  width: 100%;
-  max-width: 1000px;
-  align-self: center;
-  box-sizing: border-box;
-}
-
-.home-autosubmit {
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.home-control-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #a1a1a6;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-}
-
-.home-model {
-  max-width: 200px;
-}
-
-.home-route-reason {
-  font-size: 12px;
-  color: #5e9eff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.home-prompt-select {
-  max-width: 220px;
-}
-
-.home-status {
-  font-size: 12px;
-  color: #a1a1a6;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-left: auto;
-}
-
-.home-status.error {
-  color: #ff6961;
 }
 
 /* On shorter windows, reclaim vertical room so everything still fits. */
@@ -3074,9 +3303,8 @@ body {
     display: none;
   }
 
-  .home-prompt {
-    min-height: 64px;
-    max-height: 120px;
+  .home-service-btn {
+    padding: 9px 12px;
   }
 
   .home-recents-list {

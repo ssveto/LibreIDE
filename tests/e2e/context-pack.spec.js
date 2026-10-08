@@ -106,6 +106,31 @@ test.describe('context pack composer', () => {
     await expect(ctx.window.locator('#packOverlay')).toBeHidden();
   });
 
+  test('restores the last pack when the composer is reopened', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    await openComposer('needle');
+    await expect(ctx.window.locator('#packCandidates .pack-candidate').first())
+      .toBeVisible({ timeout: 15000 });
+
+    // Untick a candidate so we can prove the selection survives the reopen.
+    const row = ctx.window.locator('#packCandidates .pack-candidate').first();
+    await row.locator('input[type="checkbox"]').uncheck();
+    await expect(row).toHaveClass(/excluded/);
+
+    await ctx.window.keyboard.press('Escape');
+    await expect(ctx.window.locator('#packOverlay')).toBeHidden();
+
+    // Reopening from the toolbar restores the search and selection — no re-search.
+    await ctx.window.click('#packBtn');
+    await expect(ctx.window.locator('#packOverlay')).toBeVisible();
+    await expect(ctx.window.locator('#packQuery')).toHaveValue('needle');
+    const rowAgain = ctx.window.locator('#packCandidates .pack-candidate').first();
+    await expect(rowAgain).toBeVisible();
+    await expect(rowAgain).toHaveClass(/excluded/);
+  });
+
   test('renders a readable, collapsible tree with metadata and the first file expanded', async () => {
     ctx = await launchApp();
     await seed();
@@ -340,6 +365,52 @@ test.describe('context pack composer — phase 3', () => {
     );
     const n = await fileBoxes.count();
     for (let i = 0; i < n; i++) await expect(fileBoxes.nth(i)).toBeChecked();
+  });
+
+  test('keeps an expanded file open when focusing and navigating its rows', async () => {
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-pack-open-'));
+    fs.writeFileSync(path.join(ws, 'a.js'), 'export const needle = 1;\n');
+    fs.writeFileSync(
+      path.join(ws, 'multi.js'),
+      [
+        'export function first() {',
+        '  return needle;',
+        '}',
+        'export function second() {',
+        '  return needle;',
+        '}',
+      ].join('\n') + '\n'
+    );
+
+    ctx = await launchApp({ workspace: ws });
+    await ctx.setOpenDialog([ws]);
+    await ctx.window.evaluate(() => window.api.addWorkspace());
+    await ctx.waitForIndex(2);
+
+    await ctx.window.click('#packBtn');
+    await ctx.window.fill('#packQuery', 'needle');
+    await ctx.window.click('#packBuildBtn');
+
+    const file = ctx.window.locator('#packCandidates .pack-file', { hasText: 'multi.js' }).first();
+    await expect(file).toBeVisible({ timeout: 15000 });
+    // Non-first files start collapsed.
+    await expect(file).not.toHaveClass(/open/);
+
+    // Clicking the file row (not just the tiny disclosure) expands it.
+    await file.locator('.pack-file-name').click();
+    await expect(file).toHaveClass(/open/);
+
+    // Ticking the include checkbox must not collapse the file.
+    await file.locator('.pack-file-check').click();
+    await expect(file).toHaveClass(/open/);
+
+    // Focusing a row inside it must not collapse the section.
+    await file.locator('.pack-child-name').first().click();
+    await expect(file).toHaveClass(/open/);
+
+    // Moving to the next hit in the same file (through the pane button) keeps it open.
+    await ctx.window.locator('#packBody button', { hasText: 'next' }).first().click();
+    await expect(file).toHaveClass(/open/);
   });
 
   test('a declaration row opens the editor at its meta line and scrolls', async () => {
@@ -582,13 +653,13 @@ test.describe('context pack — two-pane layout', () => {
       .toBeVisible({ timeout: 15000 });
   }
 
-  test('Evaluate shows the hit, its neighbours, and why it matched', async () => {
+  test('Evaluate shows the hit and its neighbours', async () => {
     await buildDeep();
 
     // Evaluate is the default tab and the top hit is focused automatically.
     await expect(ctx.window.locator('.pack-tab[data-view="evaluate"]')).toHaveClass(/active/);
     await expect(ctx.window.locator('#packBody .pack-eval-head')).toContainText('deep.js');
-    await expect(ctx.window.locator('#packBody .pack-why')).toContainText('why this hit');
+    await expect(ctx.window.locator('#packBody .pack-why')).toHaveCount(0);
     await expect(ctx.window.locator('#packEvalCode')).toContainText('export const needle = 20;');
     await expect(ctx.window.locator('#packEvalCode .pack-eval-line.hit').first()).toBeVisible();
     // Context lines outside the hit are read from disk around it.

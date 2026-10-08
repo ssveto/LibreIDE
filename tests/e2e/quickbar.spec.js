@@ -5,9 +5,9 @@ const { launchApp } = require('./helpers/app.cjs');
 // a "new tab" button, then the open tabs (newest leftmost). A single Home tab
 // opens on launch; chat tabs are opened on demand and own their own views.
 //
-// Home is a thin launcher: prompt + model + "Add context" (which opens the
-// toolbar pack) + recents. The full context pack lives only in the toolbar
-// overlay and is covered by context-pack.spec.js.
+// Home is a thin launcher: a service grid + "Add context" (which opens the
+// toolbar pack) + "Search files" + recents. The full context pack lives only in
+// the toolbar overlay and is covered by context-pack.spec.js.
 
 test.describe('tab strip', () => {
   let ctx = null;
@@ -36,6 +36,29 @@ test.describe('tab strip', () => {
     await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('home');
     // The Home tab (wherever it sits in the strip) is the active one.
     await expect(ctx.window.locator('#tabStrip .tab.active')).toContainText('Home');
+
+    // Clicking Home again reuses it instead of stacking a second Home tab.
+    await ctx.window.click('#homeBtn');
+    await expect(ctx.window.locator('#tabStrip .tab')).toHaveCount(2);
+  });
+
+  test('opening a service from Home dismisses the Home tab', async () => {
+    ctx = await launchApp({ service: false });
+    await expect(ctx.window.locator('#tabStrip .tab')).toHaveCount(1);
+    await expect(ctx.window.locator('#tabStrip .tab')).toContainText('Home');
+
+    await ctx.window
+      .locator('#homeServices .home-service-btn', { hasText: 'Claude' })
+      .click();
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
+    // Home is transient: opening a chat leaves only the chat tab.
+    await expect(ctx.window.locator('#tabStrip .tab')).toHaveCount(1);
+    await expect(ctx.window.locator('#tabStrip .tab')).toContainText('Claude');
+
+    // Closing the last chat brings Home back.
+    await ctx.window.locator('#tabStrip .tab.active .tab-close').click();
+    await expect(ctx.window.locator('#tabStrip .tab')).toHaveCount(1);
+    await expect(ctx.window.locator('#tabStrip .tab')).toContainText('Home');
   });
 
   test('the dropdown + new-tab button opens a chat tab, newest leftmost', async () => {
@@ -46,10 +69,11 @@ test.describe('tab strip', () => {
 
     await ctx.window.selectOption('#serviceSelect', 'gemini');
     await ctx.window.click('#newTabBtn');
-    // Newest tab opens to the left of the previous ones.
+    // Newest tab opens to the left of the previous ones; the first chat
+    // dismissed the Home tab, so only the two chats remain.
     await expect(ctx.window.locator('#tabStrip .tab').first()).toContainText('Gemini');
     await expect(ctx.window.locator('#tabStrip .tab').nth(1)).toContainText('Claude');
-    await expect(ctx.window.locator('#tabStrip .tab').nth(2)).toContainText('Home');
+    await expect(ctx.window.locator('#tabStrip .tab')).toHaveCount(2);
 
     const state = await ctx.state();
     expect(state.activeTabKind).toBe('chat');
@@ -127,35 +151,17 @@ test.describe('Home launcher', () => {
     expect(overflow).toBeLessThanOrEqual(1);
   });
 
-  test('the prompt dropdown lists shipped presets and applies one', async () => {
+  test('renders a button per service and opens a chat tab', async () => {
     ctx = await launchApp({ service: false });
-    const select = ctx.window.locator('#homePromptSelect');
-    await expect(select.locator('optgroup[label="General"]')).toHaveCount(1);
-    await expect(
-      select.locator('option', { hasText: 'Explain (Simplified English' })
-    ).toHaveCount(1);
-    await select.selectOption('general-plan');
-    await expect(ctx.window.locator('#homePrompt')).toHaveValue(/implementation plan/);
+    const buttons = ctx.window.locator('#homeServices .home-service-btn');
+    await expect(buttons).toHaveCount(9);
+    await expect(buttons.first()).toContainText('DeepSeek');
 
-    // The native option popup must be readable (dark bg, light text) — a
-    // regression here shipped invisible white-on-white options.
-    const colors = await ctx.window.evaluate(() => {
-      const sel = document.getElementById('homePromptSelect');
-      const opt = sel.querySelector('optgroup[label="General"] option');
-      const cs = getComputedStyle(opt);
-      return { color: cs.color, background: cs.backgroundColor };
-    });
-    expect(colors.background).not.toBe('rgba(0, 0, 0, 0)');
-    expect(colors.background).toBe('rgb(44, 44, 46)');
-  });
-
-  test('changing the model preserves the prompt', async () => {
-    ctx = await launchApp({ service: false });
-    await ctx.window.fill('#homePrompt', 'keep me around');
-    await ctx.window.selectOption('#homeModel', 'claude');
-    await expect(ctx.window.locator('#homePrompt')).toHaveValue('keep me around');
-    await ctx.window.selectOption('#homeModel', 'auto');
-    await expect(ctx.window.locator('#homePrompt')).toHaveValue('keep me around');
+    await buttons.filter({ hasText: 'Claude' }).click();
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
+    expect((await ctx.state()).activeService).toBe('claude');
+    await expect(ctx.window.locator('#tabStrip .tab.active')).toContainText('Claude');
+    await expect(ctx.window.locator('#homePage')).toBeHidden();
   });
 
   test('the Add context button opens the toolbar context pack', async () => {
@@ -164,21 +170,30 @@ test.describe('Home launcher', () => {
     await expect(ctx.window.locator('#packOverlay')).toBeVisible();
   });
 
-  test('the Auto-send toggle persists', async () => {
+  test('the Files & editor button opens the IDE view', async () => {
     ctx = await launchApp({ service: false });
-    await expect(ctx.window.locator('#homeAutoSubmit')).not.toBeChecked();
-    await ctx.window.check('#homeAutoSubmit');
-    await expect.poll(() => ctx.readSettings().autoSubmit).toBe(true);
+    await ctx.window.click('#homeIdeBtn');
+    await expect(ctx.window.locator('#idePanel')).toBeVisible();
   });
 
-  test('defaults to the last used service', async () => {
+  test('the Terminal button opens the terminal', async () => {
     ctx = await launchApp({ service: false });
-    // Fresh install bootstraps to a login-free service so the first send works.
-    await expect(ctx.window.locator('#homeModel')).toHaveValue('qwen');
-    // Opening a chat records it as the last used service; Home follows it back.
-    await ctx.openService('claude');
-    await ctx.window.click('#homeBtn');
-    await expect(ctx.window.locator('#homeModel')).toHaveValue('claude');
+    await ctx.window.click('#homeTerminalBtn');
+    await expect.poll(async () => (await ctx.state()).terminalOpen).toBe(true);
+  });
+
+  test('the Search panel docks beside Home instead of covering it', async () => {
+    ctx = await launchApp({ service: false });
+    await ctx.window.click('#homeSearchBtn');
+    await expect(ctx.window.locator('#searchPanel')).toBeVisible();
+    await expect(ctx.window.locator('#homePage')).toBeVisible();
+    const gap = await ctx.window.evaluate(() => {
+      const home = document.getElementById('homePage').getBoundingClientRect();
+      const panel = document.getElementById('searchPanel').getBoundingClientRect();
+      return home.right - panel.left;
+    });
+    // The Home page's right edge must not run under the docked panel.
+    expect(gap).toBeLessThanOrEqual(1);
   });
 
   test('lists recent conversations', async () => {
@@ -187,74 +202,5 @@ test.describe('Home launcher', () => {
     await expect(ctx.window.locator('#homeRecents')).toBeVisible();
     await expect(ctx.window.locator('#homeRecentsList .home-recent-item')).toHaveCount(1);
     await expect(ctx.window.locator('#homeRecentsList')).toContainText('DeepSeek');
-  });
-
-  test('submitting from Home routes, opens a chat tab and injects the prompt', async () => {
-    ctx = await launchApp({ service: false });
-    await expect(ctx.window.locator('#homePage')).toBeVisible();
-    await ctx.window.fill('#homePrompt', 'refactor this function');
-    // Auto routing picks DeepSeek for a coding prompt.
-    await ctx.window.selectOption('#homeModel', 'auto');
-    await expect(ctx.window.locator('#homeRouteReason')).toContainText('DeepSeek');
-    await ctx.window.click('#homeSubmitBtn');
-
-    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
-    const state = await ctx.state();
-    expect(state.activeService).toBe('deepseek');
-    await expect(ctx.window.locator('#tabStrip .tab.active')).toContainText('DeepSeek');
-    await expect(ctx.window.locator('#homePage')).toBeHidden();
-
-    // The prompt landed in the fixture's composer.
-    await expect.poll(async () => ctx.evalChat(
-      'deepseek', "document.querySelector('#composer').innerText || ''"
-    )).toContain('refactor this function');
-
-    // The draft is preserved: reopening Home keeps the prompt to try another model.
-    await ctx.window.click('#homeBtn');
-    await expect(ctx.window.locator('#homePage')).toBeVisible();
-    await expect(ctx.window.locator('#homePrompt')).toHaveValue('refactor this function');
-  });
-
-  test('submitting from Home survives an SPA that replaces its composer', async () => {
-    ctx = await launchApp({ service: false });
-    await ctx.window.fill('#homePrompt', 'hello mistral');
-    await ctx.window.selectOption('#homeModel', 'mistral');
-    await ctx.window.click('#homeSubmitBtn');
-
-    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
-    expect((await ctx.state()).activeService).toBe('mistral');
-
-    // Wait out the fixture's hydration swap, then confirm the prompt is still
-    // there. The Mistral fixture renders a skeleton composer, then replaces it
-    // once it hydrates (wiping anything typed into the skeleton). A one-shot
-    // insert used to land in the skeleton and vanish, leaving the real chat
-    // empty.
-    await ctx.window.waitForTimeout(2000);
-    await expect
-      .poll(
-        async () => ctx.evalChat('mistral', "document.querySelector('#composer').innerText || ''"),
-        { timeout: 15000 }
-      )
-      .toContain('hello mistral');
-  });
-
-  test('inserts into a shadow-DOM composer and auto-submits (Gemini)', async () => {
-    ctx = await launchApp({ service: false });
-    await ctx.window.check('#homeAutoSubmit');
-    await ctx.window.selectOption('#homeModel', 'gemini');
-    await ctx.window.fill('#homePrompt', 'shadow hello');
-    await ctx.window.click('#homeSubmitBtn');
-
-    await expect.poll(async () => (await ctx.state()).activeService).toBe('gemini');
-
-    // The prompt reached the composer inside <rich-textarea>'s shadow root
-    // (a plain document.querySelectorAll cannot see it)…
-    await expect.poll(async () => ctx.evalChat('gemini', 'window.__geminiText()'))
-      .toContain('shadow hello');
-
-    // …and auto-submit fired: the fixture moved the text to the sent log.
-    await expect.poll(async () =>
-      ctx.evalChat('gemini', 'JSON.stringify(window.__geminiSent())')
-    ).toContain('shadow hello');
   });
 });

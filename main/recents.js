@@ -38,7 +38,7 @@ const NEW_CHAT_URLS = {
   chatgpt: 'https://chatgpt.com/',
   qwen: 'https://chat.qwen.ai/',
   mistral: 'https://chat.mistral.ai/',
-  minimax: 'https://chat.minimax.io/',
+  minimax: 'https://agent.minimax.io/',
 };
 
 // Services whose "new chat" only works through an in-page keyboard shortcut

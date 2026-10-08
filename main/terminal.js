@@ -1,29 +1,21 @@
 'use strict';
 
-// Simple line-oriented command runner for the bottom terminal panel. This is
-// deliberately NOT a PTY: commands run through the platform shell with
-// `spawn(..., { shell: true })`, output is streamed back as plain text, and
-// full-screen interactive programs (vim, top) are unsupported. Keeping it
-// PTY-free avoids a native `node-pty` dependency and the packaging pain that
-// comes with it.
+// PTY-backed terminal for the bottom panel. Unlike the old line-oriented
+// command runner, this spawns a real pseudo-terminal via `node-pty`, so the
+// shell is interactive, keeps state (cwd/env/aliases), and full-screen programs
+// (vim, htop, ssh, git rebase -i) work. Raw bytes flow straight to the xterm.js
+// view in the renderer, which owns all escape-sequence rendering.
+//
+// `node-pty` is a native module, so it is required lazily (only when a session
+// actually starts) and can be swapped for a stub via `LIBREIDE_PTY` (an absolute
+// module path) so the IPC/unit tests never load the Electron-ABI binary under
+// plain Node.
 
-const { spawn } = require('child_process');
 const os = require('os');
 const path = require('path');
 
-// Per-run output ceiling. Once exceeded the process is killed and a truncation
-// marker is appended so a runaway command can't exhaust renderer memory.
-const MAX_OUTPUT_BYTES = 1024 * 1024;
-
-// CSI/OSC/ESC sequences. Enough to keep the plain-text scrollback readable
-// when a command emits color/cursor codes despite NO_COLOR.
-const ANSI_RE =
-  // eslint-disable-next-line no-control-regex
-  /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
-
-function stripAnsi(text) {
-  return String(text).replace(ANSI_RE, '');
-}
+const DEFAULT_COLS = 80;
+const DEFAULT_ROWS = 24;
 
 // The primary working directory is the first *enabled* source, mirroring how
 // `enabledSourcePaths()` drives the index. Falls back to the home directory
@@ -37,142 +29,218 @@ function resolveTerminalCwd(sources, fallback) {
   return enabled ? path.resolve(enabled.path) : fb;
 }
 
-class TerminalRunner {
-  constructor({ maxOutputBytes = MAX_OUTPUT_BYTES, platform = process.platform } = {}) {
-    this.maxOutputBytes = maxOutputBytes;
-    this.platform = platform;
-    this._runs = new Map();
-    this._seq = 0;
+// The shell to launch. Honors LIBREIDE_SHELL (used by tests to pin a
+// deterministic shell), then the platform default: `$SHELL` on POSIX,
+// `%COMSPEC%` (or PowerShell) on Windows.
+function defaultShell(platform = process.platform, env = process.env) {
+  if (env.LIBREIDE_SHELL) return env.LIBREIDE_SHELL;
+  if (platform === 'win32') return env.COMSPEC || 'powershell.exe';
+  return env.SHELL || '/bin/bash';
+}
+
+// A child shell attached to a PTY is already interactive; no extra args needed.
+function shellArgs() {
+  return [];
+}
+
+function loadNodePty() {
+  // Tests point LIBREIDE_PTY at a stub module so main.js can boot under plain
+  // Node without the Electron-ABI native binary.
+  const override = process.env.LIBREIDE_PTY;
+  // eslint-disable-next-line global-require, import/no-dynamic-require
+  if (override) return require(path.resolve(override));
+  // eslint-disable-next-line global-require
+  return require('node-pty');
+}
+
+// One PTY-backed shell. Kept dumb on purpose: it forwards data and resize
+// events and knows nothing about the renderer or IPC.
+class TerminalSession {
+  constructor({
+    pty,
+    shell,
+    args = [],
+    cwd,
+    env,
+    cols = DEFAULT_COLS,
+    rows = DEFAULT_ROWS,
+    onData,
+    onExit,
+  } = {}) {
+    this.pty = pty;
+    this.shell = shell;
+    this.args = args;
+    this.cwd = cwd || os.homedir();
+    this.env = env || process.env;
+    this.cols = cols;
+    this.rows = rows;
+    this.onData = onData;
+    this.onExit = onExit;
+    this.running = false;
+    this.pid = null;
+    this._proc = null;
+    this._disposed = false;
   }
 
-  get running() {
-    return this._runs.size > 0;
-  }
+  start() {
+    if (this.running) return { ok: false, error: 'Terminal session already running' };
 
-  // Runs a single command. Only one may be active at a time; a second call is
-  // rejected so output streams can't interleave. Returns `{ ok, id, cwd }` or
-  // `{ ok: false, error }`.
-  run(command, { cwd, onData, onExit } = {}) {
-    const cmd = String(command == null ? '' : command).trim();
-    if (!cmd) return { ok: false, error: 'Empty command' };
-    if (this._runs.size > 0) {
-      return { ok: false, error: 'A command is already running' };
-    }
-
-    const id = `t${++this._seq}`;
-    const workdir = cwd || os.homedir();
-
-    let child;
+    let proc;
     try {
-      child = spawn(cmd, {
-        cwd: workdir,
-        shell: true,
-        // Detach on POSIX so we can signal the whole process group and not
-        // leave orphaned children behind.
-        detached: this.platform !== 'win32',
-        env: {
-          ...process.env,
-          TERM: 'dumb',
-          NO_COLOR: '1',
-          FORCE_COLOR: '0',
-        },
-        windowsHide: true,
+      proc = this.pty.spawn(this.shell, this.args, {
+        name: 'xterm-256color',
+        cols: this.cols,
+        rows: this.rows,
+        cwd: this.cwd,
+        env: this.env,
       });
     } catch (err) {
       return { ok: false, error: err && err.message ? err.message : String(err) };
     }
 
-    const run = { id, child, bytes: 0, truncated: false, finished: false };
-    this._runs.set(id, run);
+    this._proc = proc;
+    this.running = true;
+    this.pid = proc.pid;
 
-    const finish = (info) => {
-      if (run.finished) return;
-      run.finished = true;
-      this._runs.delete(id);
-      if (typeof onExit === 'function') onExit(info);
-    };
-
-    // Cap + sanitize before handing a chunk to the renderer.
-    const emit = (stream, chunk) => {
-      if (!chunk || run.truncated) return;
-      let text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-      text = stripAnsi(text);
-
-      const remaining = this.maxOutputBytes - run.bytes;
-      if (remaining <= 0) {
-        this._truncate(run, onData, stream);
-        return;
-      }
-      const size = Buffer.byteLength(text, 'utf8');
-      if (size > remaining) {
-        // Slice on the byte budget; multibyte boundary artifacts are harmless
-        // in a log view.
-        text = text.slice(0, remaining);
-        run.bytes = this.maxOutputBytes;
-        this._truncate(run, onData, stream, text);
-        return;
-      }
-      run.bytes += size;
-      if (typeof onData === 'function') onData(stream, text);
-    };
-
-    child.stdout.on('data', (c) => emit('stdout', c));
-    child.stderr.on('data', (c) => emit('stderr', c));
-
-    child.on('error', (err) => {
-      finish({ id, code: null, signal: null, error: err.message });
+    proc.onData((data) => {
+      if (typeof this.onData === 'function') this.onData(data);
+    });
+    proc.onExit((info) => {
+      this.running = false;
+      this.pid = null;
+      this._proc = null;
+      // A deliberate dispose()/restart must not surface as a shell exit.
+      if (this._disposed) return;
+      if (typeof this.onExit === 'function') this.onExit(info || {});
     });
 
-    child.on('close', (code, signal) => {
-      finish({
-        id,
-        code,
-        signal: signal || null,
-        truncated: run.truncated,
-      });
-    });
-
-    return { ok: true, id, cwd: workdir };
+    return { ok: true, pid: this.pid, cols: this.cols, rows: this.rows, cwd: this.cwd };
   }
 
-  _truncate(run, onData, stream, tail = '') {
-    if (run.truncated) return;
-    run.truncated = true;
-    if (typeof onData === 'function') onData(stream, tail + '\n[output truncated]\n');
-    this.kill(run.id);
+  write(data) {
+    if (!this._proc) return false;
+    try {
+      this._proc.write(data);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  kill(id) {
-    const run = id ? this._runs.get(id) : this._runs.values().next().value;
-    if (!run) return false;
+  resize(cols, rows) {
+    const c = Math.max(1, Math.floor(Number(cols)) || 0);
+    const r = Math.max(1, Math.floor(Number(rows)) || 0);
+    if (!c || !r) return false;
+    this.cols = c;
+    this.rows = r;
+    if (!this._proc) return false;
+    try {
+      this._proc.resize(c, r);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
-    const signal = (sig) => {
-      try {
-        if (this.platform !== 'win32' && run.child.pid) {
-          process.kill(-run.child.pid, sig);
-        } else {
-          run.child.kill(sig);
-        }
-      } catch {
-        try { run.child.kill(sig); } catch {}
-      }
-    };
-
-    signal('SIGTERM');
-    // Escalate if the process ignores SIGTERM.
-    const t = setTimeout(() => signal('SIGKILL'), 2000);
-    if (t.unref) t.unref();
+  dispose() {
+    if (!this._proc) return false;
+    const proc = this._proc;
+    this._disposed = true;
+    this._proc = null;
+    this.running = false;
+    try {
+      proc.kill();
+    } catch {}
     return true;
   }
+}
 
-  killAll() {
-    for (const id of Array.from(this._runs.keys())) this.kill(id);
+// Owns the single terminal session. A closed panel keeps the shell alive; a
+// `dispose()`/restart tears it down explicitly.
+class TerminalManager {
+  constructor({
+    loadPty = loadNodePty,
+    shell,
+    platform = process.platform,
+    env = process.env,
+  } = {}) {
+    this._loadPty = loadPty;
+    this._platform = platform;
+    this._env = env;
+    this._shell = shell || defaultShell(platform, env);
+    this.session = null;
+  }
+
+  get running() {
+    return Boolean(this.session && this.session.running);
+  }
+
+  get pid() {
+    return this.session ? this.session.pid : null;
+  }
+
+  // Starts the shell if it isn't already running. Returns `{ ok, ... }`.
+  start({ cwd, cols, rows, onData, onExit } = {}) {
+    if (this.running) {
+      return {
+        ok: true,
+        alreadyRunning: true,
+        pid: this.pid,
+        cols: this.session.cols,
+        rows: this.session.rows,
+        cwd: this.session.cwd,
+      };
+    }
+
+    let pty;
+    try {
+      pty = this._loadPty();
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+
+    const env = { ...this._env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+    const session = new TerminalSession({
+      pty,
+      shell: this._shell,
+      args: shellArgs(),
+      cwd,
+      env,
+      cols,
+      rows,
+      onData: (data) => { if (typeof onData === 'function') onData(data); },
+      onExit: (info) => { if (typeof onExit === 'function') onExit(info); },
+    });
+
+    const result = session.start();
+    if (!result.ok) return result;
+    this.session = session;
+    return result;
+  }
+
+  write(data) {
+    return this.session ? this.session.write(data) : false;
+  }
+
+  resize(cols, rows) {
+    return this.session ? this.session.resize(cols, rows) : false;
+  }
+
+  dispose() {
+    if (!this.session) return false;
+    const ok = this.session.dispose();
+    this.session = null;
+    return ok;
   }
 }
 
 module.exports = {
-  stripAnsi,
   resolveTerminalCwd,
-  TerminalRunner,
-  MAX_OUTPUT_BYTES,
+  defaultShell,
+  shellArgs,
+  loadNodePty,
+  TerminalSession,
+  TerminalManager,
+  DEFAULT_COLS,
+  DEFAULT_ROWS,
 };

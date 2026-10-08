@@ -35,10 +35,17 @@ describe('IPC: tabs', () => {
     const res = await app.invoke('tab-create', { service: 'claude' });
     expect(res.success).toBe(true);
     const { tabs } = await app.invoke('tabs-list');
-    // Newest tab is leftmost.
-    expect(tabs.map((t) => t.service)).toEqual(['claude', null]);
+    // The chat dismissed the transient Home tab.
+    expect(tabs.map((t) => t.service)).toEqual(['claude']);
     expect(tabs[0].active).toBe(true);
     expect(app.readSettings().activeService).toBe('claude');
+  });
+
+  it('dismisses the Home tab when a chat opens', async () => {
+    await boot();
+    await app.invoke('tab-create', { service: 'claude' });
+    const { tabs } = await app.invoke('tabs-list');
+    expect(tabs.some((t) => t.kind === 'home')).toBe(false);
   });
 
   it('allows multiple tabs for the same service', async () => {
@@ -47,8 +54,8 @@ describe('IPC: tabs', () => {
     await app.invoke('tab-create', { service: 'claude' });
     const { tabs } = await app.invoke('tabs-list');
     expect(tabs.filter((t) => t.service === 'claude')).toHaveLength(2);
-    // Both claude tabs exist alongside the Home tab.
-    expect(tabs).toHaveLength(3);
+    // Home was dismissed by the first chat.
+    expect(tabs).toHaveLength(2);
   });
 
   it('rejects an unknown service', async () => {
@@ -58,28 +65,33 @@ describe('IPC: tabs', () => {
     expect(res.error).toMatch(/Unknown service/);
   });
 
-  it('activates and closes tabs, keeping one Home tab', async () => {
+  it('activates and closes tabs, reopening Home when empty', async () => {
     await boot();
-    const home = (await app.invoke('tabs-list')).tabs[0];
-    const created = await app.invoke('tab-create', { service: 'gemini' });
-    const gemini = created.tab;
+    const gemini = (await app.invoke('tab-create', { service: 'gemini' })).tab;
+    const claude = (await app.invoke('tab-create', { service: 'claude' })).tab;
+    expect((await activeTab()).id).toBe(claude.id);
+
+    await app.invoke('tab-activate', gemini.id);
     expect((await activeTab()).id).toBe(gemini.id);
 
-    await app.invoke('tab-activate', home.id);
-    expect((await activeTab()).id).toBe(home.id);
-
-    await app.invoke('tab-close', home.id);
+    await app.invoke('tab-close', gemini.id);
     const { tabs } = await app.invoke('tabs-list');
-    expect(tabs.some((t) => t.id === home.id)).toBe(false);
-    expect((await activeTab()).id).toBe(gemini.id);
+    expect(tabs.some((t) => t.id === gemini.id)).toBe(false);
+    expect((await activeTab()).id).toBe(claude.id);
   });
 
-  it('re-opening Home reuses the existing Home tab', async () => {
+  it('re-opening Home after a chat creates a fresh Home tab and reuses it', async () => {
     await boot();
     const first = (await app.invoke('tabs-list')).tabs[0];
     await app.invoke('tab-create', { service: 'glm' });
+    // The chat dismissed the original Home tab, so this is a new one.
     const res = await app.invoke('open-home');
-    expect(res.tab.id).toBe(first.id);
+    expect(res.tab.id).not.toBe(first.id);
+    expect((await app.invoke('tabs-list')).tabs.filter((t) => t.kind === 'home')).toHaveLength(1);
+
+    // A second open-home reuses it.
+    const again = await app.invoke('open-home');
+    expect(again.tab.id).toBe(res.tab.id);
     expect((await app.invoke('tabs-list')).tabs.filter((t) => t.kind === 'home')).toHaveLength(1);
   });
 
@@ -91,50 +103,6 @@ describe('IPC: tabs', () => {
     expect(tabs).toHaveLength(1);
     expect(tabs[0].kind).toBe('home');
     expect(tabs[0].active).toBe(true);
-  });
-});
-
-describe('IPC: route-prompt', () => {
-  it('routes a coding prompt to a coding service with a reason', async () => {
-    await boot();
-    const res = await app.invoke('route-prompt', { prompt: 'refactor this function' });
-    expect(res.ok).toBe(true);
-    expect(res.service).toBe('deepseek');
-    expect(res.reason).toMatch(/coding/);
-  });
-
-  it('uses the fallback for an unmatched prompt', async () => {
-    await boot();
-    const res = await app.invoke('route-prompt', { prompt: 'hello there', fallback: 'claude' });
-    expect(res.service).toBe('claude');
-  });
-});
-
-describe('IPC: submit-prompt', () => {
-  it('turns the Home tab into a chat tab and inserts the prompt', async () => {
-    await boot();
-    const res = await app.invoke('submit-prompt', { service: 'auto', prompt: 'debug this bug' });
-    expect(res.ok).toBe(true);
-    expect(res.service).toBe('deepseek');
-    const { tabs } = await app.invoke('tabs-list');
-    expect(tabs).toHaveLength(1);
-    expect(tabs[0].kind).toBe('chat');
-    expect(tabs[0].service).toBe('deepseek');
-    expect(tabs[0].active).toBe(true);
-  });
-
-  it('honours an explicit service', async () => {
-    await boot();
-    const res = await app.invoke('submit-prompt', { service: 'claude', prompt: 'hi' });
-    expect(res.service).toBe('claude');
-    expect(app.readSettings().activeService).toBe('claude');
-  });
-
-  it('rejects an empty prompt', async () => {
-    await boot();
-    const res = await app.invoke('submit-prompt', { service: 'auto', prompt: '  ' });
-    expect(res.ok).toBe(false);
-    expect(res.error).toMatch(/Nothing to send/);
   });
 });
 

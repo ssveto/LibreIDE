@@ -2,7 +2,7 @@
 
 const { findFileInputByClick } = require('./findInput');
 
-// MiniMax (chat.minimax.io).
+// MiniMax (agent.minimax.io).
 //
 // Same strategy as the GLM/Kimi adapters: Tier 1 (trusted drag) is omitted
 // because the drop selectors are unproven and guessing them risks a

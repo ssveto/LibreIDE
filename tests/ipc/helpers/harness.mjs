@@ -57,6 +57,10 @@ export async function launchMain(opts = {}) {
   // Semantic tests force the deterministic stub + thread transport.
   process.env.LIBREIDE_EMBEDDER = (opts.env && opts.env.LIBREIDE_EMBEDDER) || 'stub';
   process.env.LIBREIDE_WORKER = (opts.env && opts.env.LIBREIDE_WORKER) || 'thread';
+  // Terminal tests point at a `node-pty` stub; the real addon is built for the
+  // Electron ABI and can't load under plain Node.
+  process.env.LIBREIDE_PTY = (opts.env && opts.env.LIBREIDE_PTY)
+    || path.join(HERE, 'ptyStub.cjs');
 
   clearMain();
   require(MAIN_PATH);
@@ -109,6 +113,7 @@ function makeApi(userData) {
       delete process.env.LIBREIDE_USER_DATA_DIR;
       delete process.env.LIBREIDE_EMBEDDER;
       delete process.env.LIBREIDE_WORKER;
+      delete process.env.LIBREIDE_PTY;
       clearMain();
     },
   };

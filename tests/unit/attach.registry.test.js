@@ -25,6 +25,7 @@ describe('attach adapter registry', () => {
     expect(getAdapter('https://claude.ai/chat/1').id).toBe('claude');
     expect(getAdapter('https://chat.qwen.ai/').id).toBe('qwen');
     expect(getAdapter('https://chat.mistral.ai/').id).toBe('mistral');
+    expect(getAdapter('https://agent.minimax.io/').id).toBe('minimax');
     expect(getAdapter('https://chat.minimax.io/').id).toBe('minimax');
   });
 

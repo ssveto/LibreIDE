@@ -8,13 +8,14 @@
   "license": "MIT",
   "scripts": {
     "build:editor": "esbuild ui/editor.js --bundle --minify --legal-comments=none --format=iife --global-name=LibreIDEEditor --platform=browser --target=chrome120 --outfile=ui/editor.bundle.js",
-    "prestart": "npm run build:editor",
-    "predev": "npm run build:editor",
-    "predist": "npm run build:editor",
-    "predist:appimage": "npm run build:editor",
-    "predist:linux": "npm run build:editor",
-    "predist:win": "npm run build:editor",
-    "predist:mac": "npm run build:editor",
+    "build:terminal": "esbuild ui/terminal.js --bundle --minify --legal-comments=none --format=iife --platform=browser --target=chrome120 --outfile=ui/terminal.bundle.js",
+    "prestart": "npm run build:editor && npm run build:terminal",
+    "predev": "npm run build:editor && npm run build:terminal",
+    "predist": "npm run build:editor && npm run build:terminal",
+    "predist:appimage": "npm run build:editor && npm run build:terminal",
+    "predist:linux": "npm run build:editor && npm run build:terminal",
+    "predist:win": "npm run build:editor && npm run build:terminal",
+    "predist:mac": "npm run build:editor && npm run build:terminal",
     "start": "electron .",
     "dev": "electron . --disable-gpu",
     "dist": "electron-builder --linux",
@@ -22,7 +23,7 @@
     "dist:linux": "electron-builder --linux",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",
-    "pretest": "npm run build:editor",
+    "pretest": "npm run build:editor && npm run build:terminal",
     "test": "npm run test:unit && npm run test:ipc && npm run test:e2e",
     "test:unit": "vitest run tests/unit",
     "test:ipc": "vitest run tests/ipc",
@@ -35,7 +36,8 @@
     "bench:models": "node bench/models.js",
     "fetch:model": "node scripts/fetch-model.js",
     "fetch:rg": "node scripts/fetch-rg.js",
-    "fetch:treesitter": "node scripts/fetch-treesitter.js"
+    "fetch:treesitter": "node scripts/fetch-treesitter.js",
+    "postinstall": "electron-rebuild -f -w node-pty"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -65,8 +67,12 @@
     "@codemirror/view": "^6.43.13",
     "@lezer/highlight": "^1.2.4",
     "@replit/codemirror-indentation-markers": "^6.5.3",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0",
     "chokidar": "^3.6.0",
     "ignore": "^7.0.12",
+    "node-pty": "^1.1.0",
     "prettier": "^3.9.9",
     "web-tree-sitter": "^0.27.0"
   },
@@ -75,6 +81,7 @@
     "tokenizers": "^0.23.2"
   },
   "devDependencies": {
+    "@electron/rebuild": "^4.2.0",
     "@playwright/test": "^1.63.0",
     "@vitest/coverage-v8": "^3.2.7",
     "@vscode/tree-sitter-wasm": "^0.3.1",
@@ -93,6 +100,7 @@
       "buildResources": "build"
     },
     "asarUnpack": [
+      "**/node_modules/node-pty/**",
       "**/node_modules/onnxruntime-node/**",
       "**/node_modules/onnxruntime-common/**",
       "**/node_modules/tokenizers/**"
@@ -153,5 +161,8 @@
       "synopsis": "Local file context for AI chats",
       "description": "Inject local files into AI chats using / mentions."
     }
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true
   }
 }

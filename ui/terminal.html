@@ -4,39 +4,28 @@
   <meta charset="UTF-8" />
   <meta name="color-scheme" content="dark" />
   <title>LibreIDE Terminal</title>
+  <link rel="stylesheet" href="terminal.bundle.css" />
   <link rel="stylesheet" href="terminal.css" />
   <meta http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';">
 </head>
 <body class="collapsed">
-  <!-- Top bar: collapsed it is just the "terminal" pill; expanded it also holds
-       the cwd/status and Clear/Stop controls, with the "terminal ▾" toggle. -->
+  <!-- Status bar: working directory + shell status + Clear/Restart/Close. The
+       panel can also be opened/closed from the main window's toolbar button. -->
   <header class="term-bar">
     <span id="cwd" class="term-cwd" title="Working directory"></span>
     <span id="status" class="term-status"></span>
     <span class="term-spacer"></span>
-    <button id="clearBtn" class="term-icon-btn" type="button" title="Clear output">Clear</button>
-    <button id="killBtn" class="term-icon-btn hidden" type="button" title="Stop running command (Ctrl+C)">Stop</button>
-    <button id="fab" class="term-toggle" type="button" title="Open terminal" aria-label="Open terminal">
-      <span class="term-toggle-label">terminal</span>
-      <span class="term-toggle-caret" aria-hidden="true">▾</span>
-    </button>
+    <button id="clearBtn" class="term-icon-btn" type="button" title="Clear the screen">Clear</button>
+    <button id="restartBtn" class="term-icon-btn" type="button" title="Restart the shell">Restart</button>
+    <button id="closeBtn" class="term-icon-btn" type="button" title="Close the terminal">Close</button>
   </header>
 
-  <!-- Expanded: command output + input. -->
   <section id="panel" class="panel">
     <div id="resizer" class="resizer" title="Drag to resize"></div>
-
-    <div id="output" class="term-output" role="log" aria-live="polite"></div>
-
-    <form id="inputRow" class="term-input-row" autocomplete="off">
-      <span class="term-prompt">$</span>
-      <input id="input" class="term-input" type="text" spellcheck="false"
-             autocomplete="off" placeholder="Type a command and press Enter…" />
-      <button id="runBtn" class="term-run-btn" type="submit">Run</button>
-    </form>
+    <div id="terminal" class="term-host"></div>
   </section>
 
-  <script src="terminal.js"></script>
+  <script src="terminal.bundle.js"></script>
 </body>
 </html>

@@ -38,7 +38,6 @@ contextBridge.exposeInMainWorld('api', {
 
   // Service switching
   switchService: (service) => ipcRenderer.invoke('switch-service', service),
-  getActiveServiceSetting: () => ipcRenderer.invoke('get-active-service-setting'),
   getActiveService: () => ipcRenderer.invoke('get-active-service'),
 
   // Home + browser-style tabs
@@ -58,8 +57,6 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('tab-history-updated', h);
     return () => ipcRenderer.removeListener('tab-history-updated', h);
   },
-  routePrompt: (payload) => ipcRenderer.invoke('route-prompt', payload || {}),
-  submitPrompt: (payload) => ipcRenderer.invoke('submit-prompt', payload || {}),
 
   // Quick bar: new chat + recent conversations
   getRecentConversations: (service) =>
@@ -86,29 +83,6 @@ contextBridge.exposeInMainWorld('api', {
     const h = (_e, payload) => cb(payload);
     ipcRenderer.on('terminal-open-changed', h);
     return () => ipcRenderer.removeListener('terminal-open-changed', h);
-  },
-
-  // Detached code editor window
-  editorPopout: (state) => ipcRenderer.invoke('editor-popout', state),
-  editorPopoutSync: (state) => ipcRenderer.invoke('editor-popout-sync', state),
-  editorOpenFile: (filePath, line) => ipcRenderer.invoke('editor-open-file', filePath, line),
-  editorDockAck: () => ipcRenderer.invoke('editor-dock-ack'),
-  focusEditorWindow: () => ipcRenderer.invoke('editor-focus'),
-  getEditorState: () => ipcRenderer.invoke('editor-state'),
-  onEditorPopoutAck: (cb) => {
-    const h = (_e, payload) => cb(payload);
-    ipcRenderer.on('editor-popout-ack', h);
-    return () => ipcRenderer.removeListener('editor-popout-ack', h);
-  },
-  onEditorReattach: (cb) => {
-    const h = (_e, payload) => cb(payload);
-    ipcRenderer.on('editor-reattach', h);
-    return () => ipcRenderer.removeListener('editor-reattach', h);
-  },
-  onEditorClosed: (cb) => {
-    const h = () => cb();
-    ipcRenderer.on('editor-closed', h);
-    return () => ipcRenderer.removeListener('editor-closed', h);
   },
 
   // Edit-mode state
@@ -160,10 +134,6 @@ autofillActive: () => ipcRenderer.invoke('autofill-active'),
     ipcRenderer.on('chat-response-detected', h);
     return () => ipcRenderer.removeListener('chat-response-detected', h);
   },
-
-  // Home auto-submit (opt-in)
-  getAutoSubmit: () => ipcRenderer.invoke('get-auto-submit'),
-  setAutoSubmit: (on) => ipcRenderer.invoke('set-auto-submit', on),
 
   // Semantic search
   getSemanticEnabled: () => ipcRenderer.invoke('get-semantic-enabled'),

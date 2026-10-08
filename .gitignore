@@ -1,6 +1,8 @@
 node_modules
 dist
 ui/editor.bundle.js
+ui/terminal.bundle.js
+ui/terminal.bundle.css
 coverage
 playwright-report
 test-results
@@ -16,8 +18,6 @@ resources/rg/*/
 # Bundled Tree-sitter grammar wasms (fetched via `npm run fetch:treesitter`).
 # Query files + manifest stay committed.
 resources/tree-sitter/grammars/
-
-AGENTS.md
 
 # Restore points for SEARCH/REPLACE applies (tests and manual edits).
 /.libreide/
