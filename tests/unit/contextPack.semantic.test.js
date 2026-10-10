@@ -175,6 +175,28 @@ describe('fuseSemantic', () => {
     expect(semanticCount).toBe(2);
     expect(fused.map((f) => f.id).sort()).toEqual(['near.js::1-5', 'top.js::1-5']);
   });
+
+  it('orders the semantic list by the reranker when every candidate carries a rerankScore', () => {
+    const scan = { results: [] };
+    const semantic = [
+      { ...semChunk('hi-cos.js::1-5', 'hi-cos.js', 1, 5, 'window', null, 0.90), rerankScore: 0.10 },
+      { ...semChunk('hi-lex.js::1-5', 'hi-lex.js', 1, 5, 'window', null, 0.88), rerankScore: 0.90 },
+    ];
+    const { semantic: list, fused } = fuseSemantic({ scan, semanticResults: semantic });
+    expect(list.map((r) => r.id)).toEqual(['hi-lex.js::1-5', 'hi-cos.js::1-5']);
+    // The reranker order must reach the fused list, not just the intermediate one.
+    expect(fused.map((f) => f.id)).toEqual(['hi-lex.js::1-5', 'hi-cos.js::1-5']);
+  });
+
+  it('falls back to cosine order when only some candidates are reranked', () => {
+    const scan = { results: [] };
+    const semantic = [
+      { ...semChunk('hi-cos.js::1-5', 'hi-cos.js', 1, 5, 'window', null, 0.90), rerankScore: 0.10 },
+      semChunk('hi-lex.js::1-5', 'hi-lex.js', 1, 5, 'window', null, 0.88),
+    ];
+    const { semantic: list } = fuseSemantic({ scan, semanticResults: semantic });
+    expect(list.map((r) => r.id)).toEqual(['hi-cos.js::1-5', 'hi-lex.js::1-5']);
+  });
 });
 
 describe('rankAndSelect semantic boost', () => {

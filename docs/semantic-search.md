@@ -44,7 +44,10 @@ QUERY (per search, only when enabled)
 | `main/embed/model.js` | Real ONNX backend (lazy `onnxruntime-node`), bounded session options, SHA-256 model download. |
 
 Integration points: `main.js` (orchestration + IPC), `main/contextPack.js`
-(`fuseSemantic`, semantic boost), `preload.js`, `ui/*` (banner + toggle).
+(`fuseSemantic`, `fuseSearchResults`, semantic boost), `preload.js`, `ui/*`
+(banner + toggles). The search panel's `search-contents` handler shares the same
+`querySemantic` + `fuseSemantic` path as the pack builder, so meaning-based hits
+also surface in the panel (badged `✦`, `origin: 'semantic'`).
 
 ## Retrieval semantics
 
@@ -62,10 +65,18 @@ Integration points: `main.js` (orchestration + IPC), `main/contextPack.js`
 
 - **Toggle:** `settings.semanticEnabled` (default `false`). UI checkbox +
   onboarding banner in the Context Pack composer.
-- **Reranker:** `settings.semanticRerankAlpha` (default from
-  `main/embed/tuning.json`; `1` disables it).
+- **Reranker:** `settings.semanticRerankAlpha` (default `1` = off). The lexical
+  reranker is only applied to the semantic candidate list, and measured against
+  this repo's corpus it *lowered* MRR at both candidate and pack level once
+  chunking was fixed, so it ships disabled and is an opt-in knob. `1` disables
+  it; lower values blend in query-term coverage (`main/embed/reranker.js`). When
+  enabled, ordering is honoured by `fuseSemantic` (`orderSemantic`).
+- **Chunk size:** `main/embed/chunker.js` budgets chunks at ~800 chars so their
+  `embedText` stays inside the model's 512-token window; oversized declarations
+  split into consecutive `#n` pieces instead of being embedded head-only. This
+  is model-window-specific — retune alongside the model.
 - **Tuning:** `main/embed/tuning.json` holds the measured defaults
-  (`minSemanticScore` 0.35, `semanticRelMargin` 0.90, `lexicalWeight` 0.7,
+  (`minSemanticScore` 0.35, `semanticRelMargin` 0.95, `lexicalWeight` 0.7,
   `semanticWeight` 0.3, …). Env vars (`LIBREIDE_SEMANTIC_MIN`, …) override it; the
   file is written by `bench:tune --write`.
 - **Transport:** `LIBREIDE_WORKER=thread|auto`. Tests force `thread`.

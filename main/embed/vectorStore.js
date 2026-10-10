@@ -11,7 +11,7 @@ const fs = require('fs');
 const MAGIC = 'AVEC';
 // Bump when the chunker or stored metadata changes so a stale on-disk store is
 // discarded and rebuilt instead of silently mixing incompatible chunks.
-const STORE_VERSION = 3;
+const STORE_VERSION = 4;
 const HEADER_BYTES = 8; // 4-byte magic + 4-byte big-endian header length
 
 function l2normalize(vec) {
@@ -71,7 +71,8 @@ class VectorStore {
         kind: chunk.kind || null,
         startLine: Number(chunk.startLine) || 1,
         endLine: Number(chunk.endLine) || Number(chunk.startLine) || 1,
-        // Short preview kept for reranking / debugging; not persisted to disk.
+        // Short preview kept for reranking / debugging. Persisted to disk (see
+        // `toJSON`) so the lexical reranker still has chunk text after a restart.
         text: String(chunk.text || '').slice(0, 400),
         fileKey,
         mtimeMs: mtimeMs == null ? null : Number(mtimeMs),
@@ -149,6 +150,7 @@ class VectorStore {
         endLine: it.endLine,
         fileKey: it.fileKey,
         mtimeMs: it.mtimeMs,
+        text: it.text || '',
       })),
     };
   }
@@ -231,6 +233,7 @@ class VectorStore {
         endLine: Number(m.endLine) || 1,
         fileKey: m.fileKey || m.relPath || null,
         mtimeMs: m.mtimeMs == null ? null : Number(m.mtimeMs),
+        text: m.text || '',
         vector,
       });
     }

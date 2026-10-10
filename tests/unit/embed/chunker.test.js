@@ -6,6 +6,7 @@ import {
   symbolSegments,
   heuristicSegments,
   splitByBudget,
+  DEFAULT_MAX_CHARS,
 } from '../../../main/embed/chunker.js';
 
 describe('looksBinary', () => {
@@ -136,6 +137,18 @@ describe('chunkFile', () => {
     const chunks = chunkFile({ relPath: 'd.js', content, maxChars: 60 });
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((c) => c.text.length <= 200)).toBe(true);
+  });
+
+  it('keeps default-budget chunks near the embedding window', () => {
+    // A declaration far larger than the model's 512-token window must split,
+    // otherwise its tail is never embedded (the tokenizer truncates embedText).
+    const content = Array.from(
+      { length: 200 },
+      (_, i) => `  const value${i} = compute(${i}, 'padding padding padding');`
+    ).join('\n');
+    const chunks = chunkFile({ relPath: 'big.js', content });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((c) => c.text.length <= DEFAULT_MAX_CHARS + 200)).toBe(true);
   });
 
   it('puts relPath and symbol into embedText but not the raw text', () => {

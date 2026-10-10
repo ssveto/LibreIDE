@@ -226,10 +226,31 @@ const SEMANTIC_REL_MARGIN = tuningNumber('LIBREIDE_SEMANTIC_MARGIN', 'semanticRe
 const LEXICAL_WEIGHT = tuningNumber('LIBREIDE_LEXICAL_WEIGHT', 'lexicalWeight', 0.7);
 const SEMANTIC_WEIGHT = tuningNumber('LIBREIDE_SEMANTIC_WEIGHT', 'semanticWeight', 0.3);
 
+// Order the semantic list for fusion.
+//
+// When an upstream lexical reranker ran (main.js querySemantic), every candidate
+// carries a blended `rerankScore` that lifts exact identifier/keyword matches
+// over merely-similar neighbours. Prefer that order so reranking actually
+// affects the fused ranking. `rerankScore` and cosine `score` live on different
+// scales, so only use `rerankScore` when *all* candidates have one; otherwise
+// fall back to cosine (the pre-rerank behaviour) rather than mixing scales.
+function orderSemantic(candidates = []) {
+  const allReranked = candidates.length > 0 &&
+    candidates.every((r) => Number.isFinite(Number(r.rerankScore)));
+  const key = (r) => (allReranked ? Number(r.rerankScore) : (Number(r.score) || 0));
+  return candidates.slice().sort(
+    (a, b) =>
+      key(b) - key(a) ||
+      (Number(b.score) || 0) - (Number(a.score) || 0) ||
+      String(a.id).localeCompare(String(b.id))
+  );
+}
+
 function fuseSemantic({
   scan = null,
   semanticResults = [],
   semanticLimit = 40,
+  fusedLimit = semanticLimit,
   minScore = MIN_SEMANTIC_SCORE,
   relMargin = SEMANTIC_REL_MARGIN,
   lexicalWeight = LEXICAL_WEIGHT,
@@ -256,17 +277,91 @@ function fuseSemantic({
     (scan && scan.results) || [],
     buildChunkIndex(semanticChunks)
   );
-  const semantic = semanticChunks.map((r) => ({ ...r, line: r.startLine }));
+  const semantic = orderSemantic(semanticChunks).map((r) => ({ ...r, line: r.startLine }));
 
   const fused = reciprocalRankFusion([lexical, semantic], {
-    limit: semanticLimit,
+    limit: fusedLimit,
     weights: [lexicalWeight, semanticWeight],
   });
   return {
     lexicalCount: lexical.length,
     semanticCount: semantic.length,
+    lexical,
+    semantic,
     fused,
     fusedIds: new Set(fused.map((f) => f.id)),
+  };
+}
+
+/**
+ * Fuse a lexical `searchWorkspace` scan with semantic chunk candidates into the
+ * search panel's per-hit result shape (`{ path, relPath, line, column, text,
+ * snippet }`).
+ *
+ * The budgeted context pack uses `assemblePack`; the search panel needs the raw
+ * fused list instead, so this reuses `fuseSemantic` and re-attaches provenance:
+ * a fused candidate that a lexical hit collapsed onto keeps that hit's original
+ * line/column/snippet, while a semantic-only chunk gets a synthesized
+ * enclosing-declaration snippet and is tagged `origin: 'semantic'`.
+ */
+function fuseSearchResults(scan, semanticResults, opts = {}) {
+  const base = scan && typeof scan === 'object' ? scan : {};
+  const { limit = 0, ...fusionOpts } = opts || {};
+  const fusion = fuseSemantic({ scan, semanticResults, fusedLimit: limit, ...fusionOpts });
+
+  // Recover the original rg line/column/text for lexical candidates (rankLexicalHits
+  // collapses hits to chunk level and drops the column).
+  const rawByLine = new Map();
+  for (const h of Array.isArray(base.results) ? base.results : []) {
+    if (h && h.path) rawByLine.set(`${h.path}\0${h.line}`, h);
+  }
+
+  const lexicalById = new Map(fusion.lexical.map((l) => [l.id, l]));
+  let results = [];
+  for (const f of fusion.fused) {
+    const lex = lexicalById.get(f.id);
+    if (lex) {
+      const raw = rawByLine.get(`${lex.path}\0${lex.line}`);
+      results.push({
+        path: lex.path,
+        relPath: lex.relPath,
+        line: lex.line,
+        column: (raw && raw.column) || 1,
+        text: (raw && raw.text) || lex.text,
+        snippet: lex.snippet,
+        origin: 'lexical',
+        hitCount: lex.hitCount,
+      });
+      continue;
+    }
+    const startLine = Number(f.startLine);
+    if (!Number.isFinite(startLine)) continue;
+    results.push({
+      path: f.path || null,
+      relPath: f.relPath || null,
+      line: startLine,
+      column: 1,
+      text: f.text || '',
+      snippet: snippetForFused(f),
+      origin: 'semantic',
+      semanticKind: f.kind || null,
+      semanticSymbol: f.symbol || null,
+      semanticScore: f.score || 0,
+    });
+  }
+
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+  if (cap > 0) results = results.slice(0, cap);
+
+  return {
+    ...base,
+    results,
+    semantic: {
+      used: true,
+      lexicalCandidates: fusion.lexicalCount,
+      semanticCandidates: fusion.semanticCount,
+      fusedCandidates: fusion.fused.length,
+    },
   };
 }
 
@@ -951,6 +1046,7 @@ module.exports = {
   semanticHitsFromFused,
   lexicalGapHits,
   fuseSemantic,
+  fuseSearchResults,
   MIN_SEMANTIC_SCORE,
   isBoilerplate,
   orderForPrompt,

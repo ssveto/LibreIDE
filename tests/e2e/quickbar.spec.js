@@ -203,4 +203,63 @@ test.describe('Home launcher', () => {
     await expect(ctx.window.locator('#homeRecentsList .home-recent-item')).toHaveCount(1);
     await expect(ctx.window.locator('#homeRecentsList')).toContainText('DeepSeek');
   });
+
+  test('recents show a relative time and can be removed', async () => {
+    ctx = await launchApp({ service: false });
+    await ctx.recordNavigation('claude', 'https://claude.ai/chat/c1a2b3c4');
+    await expect(ctx.window.locator('.home-recent-row')).toHaveCount(1);
+    await expect(ctx.window.locator('.home-recent-time')).toHaveText(/just now|ago/);
+
+    await ctx.window.locator('.home-recent-remove').click();
+    await expect(ctx.window.locator('#homeRecents')).toBeHidden();
+  });
+
+  test('clicking an open service focuses it instead of duplicating', async () => {
+    ctx = await launchApp({ service: false });
+    const claude = ctx.window.locator('#homeServices .home-service-btn', { hasText: 'Claude' });
+    await claude.click();
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
+    expect((await ctx.listTabs()).tabs.filter((t) => t.service === 'claude')).toHaveLength(1);
+
+    // Back to Home: the service is marked open, and clicking focuses it.
+    await ctx.window.click('#homeBtn');
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('home');
+    await expect(ctx.window.locator('#homeServices .home-service.open')).toHaveCount(1);
+    await claude.click();
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
+    expect((await ctx.listTabs()).tabs.filter((t) => t.service === 'claude')).toHaveLength(1);
+  });
+
+  test('the service ＋ button opens an extra chat tab', async () => {
+    ctx = await launchApp({ service: false });
+    const glm = ctx.window.locator('#homeServices .home-service', { hasText: 'GLM' });
+    await glm.hover();
+    await glm.locator('.home-service-new').click();
+    await expect.poll(async () => (await ctx.state()).activeTabKind).toBe('chat');
+    expect((await ctx.listTabs()).tabs.filter((t) => t.service === 'glm')).toHaveLength(1);
+
+    await ctx.window.click('#homeBtn');
+    const glm2 = ctx.window.locator('#homeServices .home-service', { hasText: 'GLM' });
+    await glm2.hover();
+    await glm2.locator('.home-service-new').click();
+    expect((await ctx.listTabs()).tabs.filter((t) => t.service === 'glm')).toHaveLength(2);
+  });
+
+  test('the status line reports the indexed file count', async () => {
+    ctx = await launchApp({ service: false });
+    await expect(ctx.window.locator('#homeStatus')).toBeVisible();
+    await expect(ctx.window.locator('#homeIndexCount')).toHaveText('0');
+  });
+
+  test('dragging a service reorders the grid and persists', async () => {
+    ctx = await launchApp({ service: false });
+    const src = ctx.window.locator('#homeServices .home-service', { hasText: 'MiniMax' });
+    const dst = ctx.window.locator('#homeServices .home-service', { hasText: 'DeepSeek' });
+    await src.dragTo(dst);
+
+    await expect.poll(async () =>
+      (await ctx.window.evaluate(() => window.api.getHomeServiceOrder()))[0]
+    ).toBe('minimax');
+    await expect(ctx.window.locator('#homeServices .home-service').first()).toContainText('MiniMax');
+  });
 });

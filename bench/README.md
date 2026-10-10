@@ -104,14 +104,30 @@ precedence **env var > tuning.json > built-in default**:
 | key | config | env override |
 |---|---|---|
 | `minSemanticScore` | 0.35 | `LIBREIDE_SEMANTIC_MIN` |
-| `semanticRelMargin` | 0.90 | `LIBREIDE_SEMANTIC_MARGIN` |
+| `semanticRelMargin` | 0.95 | `LIBREIDE_SEMANTIC_MARGIN` |
 | `lexicalWeight` | 0.7 | `LIBREIDE_LEXICAL_WEIGHT` |
 | `semanticWeight` | 0.3 | `LIBREIDE_SEMANTIC_WEIGHT` |
 | `maxSemanticBoost` | 1.35 | `LIBREIDE_SEMANTIC_BOOST` |
 | `rrfReference` | ≈0.0333 | `LIBREIDE_RRF_REFERENCE` |
-| `rerankAlpha` | 0.5 | (settings: `semanticRerankAlpha`) |
+| `rerankAlpha` | 1 | (settings: `semanticRerankAlpha`) |
 
 Values are model-specific: re-run `bench:tune --write` if you change the model.
+
+Re-run after the 800-char chunk change (real `bge-small`, `main`, 64 queries, MRR
+metric). The relative margin is still the binding knob; the absolute floor is
+**insensitive** (0.05–0.55 all tie), so `--write`'s tie-break picked `0.05`. We
+keep `0.35` as a low-signal guard (drop near-orthogonal matches when the margin
+isn't binding — e.g. a lone weak candidate).
+
+Margin 0.90 is optimal by MRR, but 0.95 ships: it is essentially tied on MRR,
+scores higher on F1 (82.7% vs 80.3%), and more than halves the noise, which is
+what a budgeted context pack cares about. Switch back to 0.90 if raw recall
+matters more:
+
+| margin | recall@10 | precision@10 | MRR | extra |
+|---|---|---|---|---|
+| 0.90 | 97.7% | 68.2% | **0.92** | 2.55 |
+| **0.95 (current)** | 93.0% | **74.4%** | 0.91 | **1.09** |
 
 
 ## Reranker A/B (`bench:rerank`)
@@ -133,10 +149,10 @@ Result on the synthetic corpus with `bge-small`:
 | rerank α=0.3 | 100% | **0.844** |
 | rerank α=0.8 | 100% | 0.677 |
 
-The lexical reranker nearly doubles MRR by lifting symbol/path matches over
-higher-cosine-but-less-relevant neighbours. This is a candidate-level signal;
-whether it improves the *final pack* depends on the budget and remaining
-metrics (see `--rerank` on `run.js`).
+The lexical reranker raises symbol/path matches over higher-cosine-but-less-
+relevant neighbours. It is a candidate-level signal; whether it improves the
+*final pack* depends on the budget and chunking — with the current ~800-char
+chunks it does not, so it ships off (see the Reranker section below).
 
 ## Model comparison (`bench:models`)
 
@@ -207,17 +223,47 @@ guards it.
 
 ### Reranker
 
-`bench:rerank` on the real corpus (candidate ranking):
+The lexical reranker (`main/embed/reranker.js`) was previously ignored by
+`fuseSemantic`, which re-sorted semantic candidates by raw cosine and dropped the
+reranker's `rerankScore`. That is fixed (`orderSemantic`), and `bench/run.js
+--rerank` now passes the query (it used to pass the case object, so the harness
+never measured the reranker correctly).
+
+With the fix and the smaller chunks below, the reranker **hurts** on this corpus,
+at both candidate and pack level:
+
+`bench:rerank` on the real corpus (candidate ranking, `bge-small`):
 
 | config | recall@10 | MRR |
 |---|---|---|
-| hybrid (no rerank) | 62.5% | 0.233 |
-| rerank α=0.5 | 57.5% | **0.399** |
+| hybrid (no rerank) | 99.2% | **0.928** |
+| rerank α=0.2 | 99.2% | 0.803 |
+| rerank α=0.5 | 99.2% | 0.816 |
+| rerank α=0.8 | 99.2% | 0.879 |
 
-The reranker nearly doubles MRR but costs a little recall@10 — a genuine
-trade-off. It is integrated into the app (`main/embed/reranker.js`, applied
-before fusion in `main.js`) and its strength is configurable via
-`semanticRerankAlpha` (0.5 = balanced, 1 = off).
+The earlier positive result came from the coarse 16 k-char chunks: once chunks
+fit the model window, the semantic ranking is already strong and blending in
+lexical coverage only adds noise (lexical evidence is already in the fused list).
+It therefore ships **off** (`semanticRerankAlpha = 1`) and remains an opt-in knob.
+It is applied to the semantic list before fusion in `main.js`.
+
+## Chunk size
+
+`main/embed/chunker.js` previously allowed 16 k-char chunks while the tokenizer
+truncates to 512 tokens, so ~8% of chunks (the largest core modules) were embedded
+from their head only. Budgeting chunks at ~800 chars fixes the truncation. Real
+corpus (`main`, 64 queries, `bge-small`, budget 64 KB):
+
+| `DEFAULT_MAX_CHARS` | recall@10 | precision@10 | MRR | extra |
+|---|---|---|---|---|
+| 16000 (old) | 96.1% | 62.8% | 0.83 | 2.95 |
+| 2000 | 96.1% | 65.0% | 0.88 | 2.75 |
+| 1200 | 96.1% | 65.2% | 0.89 | 2.73 |
+| **800 (current)** | **97.7%** | **68.3%** | **0.92** | **2.53** |
+| 600 | 96.1% | 66.7% | 0.88 | 2.72 |
+
+800 chars is the knee: smaller fragments and starts losing recall; larger leaves
+chunks beyond the window. Retune per model (the window is model-specific).
 
 ## Findings from the synthetic model run
 

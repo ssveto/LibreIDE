@@ -27,6 +27,16 @@ const CONVERSATION_MATCHERS = {
     host: /(^|\.)(chatgpt\.com|chat\.openai\.com)$/,
     path: /^\/c\/([^/?#]+)/,
   },
+  qwen: {
+    host: /(^|\.)qwen\.ai$/,
+    // `/c/<id>`; the transient `/c/new-chat` composer is not a conversation.
+    path: /^\/c\/(?!new-chat$)([^/?#]+)/,
+  },
+  mistral: { host: /(^|\.)mistral\.ai$/, path: /^\/chat\/([^/?#]+)/ },
+  minimax: {
+    host: /(^|\.)minimax\.io$/,
+    path: /^\/(?:chat|conversation|task|c)\/([^/?#]+)/,
+  },
 };
 
 const NEW_CHAT_URLS = {

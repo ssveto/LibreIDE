@@ -114,6 +114,70 @@ describe('IPC: save-file validation (Risk 1/5)', () => {
   });
 });
 
+describe('IPC: create-file / create-folder (Risk 1)', () => {
+  it('creates a new empty file inside the workspace', async () => {
+    const ws = makeWorkspace();
+    app = await launchMain({ settings: { sources: [{ path: ws, enabled: true }], disabledPaths: [], pinnedFiles: [], activeService: 'deepseek', sidePanelWidth: null } });
+
+    const target = path.join(ws, 'new.js');
+    const res = await app.invoke('create-file', { filePath: target });
+    expect(res).toEqual({ ok: true, path: target });
+    expect(fs.readFileSync(target, 'utf8')).toBe('');
+  });
+
+  it('creates missing parent folders for a nested file name', async () => {
+    const ws = makeWorkspace();
+    app = await launchMain({ settings: { sources: [{ path: ws, enabled: true }], disabledPaths: [], pinnedFiles: [], activeService: 'deepseek', sidePanelWidth: null } });
+
+    const target = path.join(ws, 'components', 'ui', 'Button.jsx');
+    expect(await app.invoke('create-file', { filePath: target })).toEqual({ ok: true, path: target });
+    expect(fs.existsSync(target)).toBe(true);
+  });
+
+  it('refuses to overwrite an existing file', async () => {
+    const ws = makeWorkspace();
+    app = await launchMain({ settings: { sources: [{ path: ws, enabled: true }], disabledPaths: [], pinnedFiles: [], activeService: 'deepseek', sidePanelWidth: null } });
+
+    const target = path.join(ws, 'a.js');
+    const res = await app.invoke('create-file', { filePath: target });
+    expect(res.error).toBe('File already exists');
+    expect(fs.readFileSync(target, 'utf8')).toBe('export const a = 1;\n');
+  });
+
+  it('refuses a file outside the workspace', async () => {
+    const ws = makeWorkspace();
+    app = await launchMain({ settings: { sources: [{ path: ws, enabled: true }], disabledPaths: [], pinnedFiles: [], activeService: 'deepseek', sidePanelWidth: null } });
+
+    const res = await app.invoke('create-file', { filePath: '/tmp/libreide-escape.txt' });
+    expect(res.error).toBe('Path outside workspace');
+    expect(fs.existsSync('/tmp/libreide-escape.txt')).toBe(false);
+  });
+
+  it('rejects an invalid file payload', async () => {
+    app = await launchMain({ settings: { sources: [], disabledPaths: [], pinnedFiles: [], activeService: 'deepseek', sidePanelWidth: null } });
+    expect((await app.invoke('create-file', {})).error).toBe('Invalid path');
+    expect((await app.invoke('create-file', { filePath: '   ' })).error).toBe('Invalid path');
+  });
+
+  it('creates a folder (and nested parents) inside the workspace', async () => {
+    const ws = makeWorkspace();
+    app = await launchMain({ settings: { sources: [{ path: ws, enabled: true }], disabledPaths: [], pinnedFiles: [], activeService: 'deepseek', sidePanelWidth: null } });
+
+    const folder = path.join(ws, 'src', 'components');
+    expect(await app.invoke('create-folder', { folderPath: folder })).toEqual({ ok: true, path: folder });
+    expect(fs.statSync(folder).isDirectory()).toBe(true);
+  });
+
+  it('refuses a folder outside the workspace', async () => {
+    const ws = makeWorkspace();
+    app = await launchMain({ settings: { sources: [{ path: ws, enabled: true }], disabledPaths: [], pinnedFiles: [], activeService: 'deepseek', sidePanelWidth: null } });
+
+    const res = await app.invoke('create-folder', { folderPath: '/tmp/libreide-escape-dir' });
+    expect(res.error).toBe('Path outside workspace');
+    expect(fs.existsSync('/tmp/libreide-escape-dir')).toBe(false);
+  });
+});
+
 describe('IPC: source management', () => {
   it('migrates legacy workspaces into enabled sources', async () => {
     const ws = makeWorkspace();

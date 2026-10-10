@@ -2,6 +2,19 @@
   /* LibreIDE is dark-only; tell Chromium so native controls, scrollbars and
      form fields render dark and the canvas never flashes white. */
   color-scheme: dark;
+  /* Wordmark face, used only for the "LibreIDE" brand text. */
+  --brand-font:
+    'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    Ubuntu, 'Helvetica Neue', sans-serif;
+}
+
+/* Bundled wordmark face — see ui/fonts/OFL.txt (SIL OFL 1.1). */
+@font-face {
+  font-family: 'Space Grotesk';
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url('fonts/space-grotesk-latin.woff2') format('woff2');
 }
 
 * {
@@ -73,13 +86,17 @@ body {
 }
 
 .brand .logo {
-  color: #5e9eff;
-  font-size: 18px;
-  line-height: 1;
+  display: block;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
 }
 
 .brand-name {
   color: #f5f5f7;
+  font-family: var(--brand-font);
+  font-weight: 600;
+  letter-spacing: -0.1px;
   white-space: nowrap;
 }
 
@@ -1011,6 +1028,16 @@ body {
   padding: 1px 5px;
 }
 
+/* Marks a hit retrieved by meaning rather than literal text. */
+.result-semantic-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #c58fff;
+  background: rgba(197, 143, 255, 0.16);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
 .snippet-actions {
   display: flex;
   align-items: center;
@@ -1278,6 +1305,101 @@ body {
   padding: 4px 0;
   flex: 1;
   overflow-y: auto;
+}
+
+/* Floating right-click menu for the sources / IDE tree. Sits above the
+   full-window panels (#idePanel / #sourcesPanel), which use z-index 1000. */
+.tree-context-menu {
+  position: fixed;
+  z-index: 1100;
+  min-width: 160px;
+  padding: 4px;
+  background: #2c2c2e;
+  border: 1px solid #3a3a3c;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tree-context-item {
+  text-align: left;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  color: #e8e8e8;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tree-context-item:hover {
+  background: #3a3a3c;
+}
+
+/* In-app replacement for window.prompt() (unsupported in Electron). */
+.tree-prompt-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.tree-prompt-box {
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  padding: 16px;
+  background: #2c2c2e;
+  border: 1px solid #3a3a3c;
+  border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tree-prompt-message {
+  font-size: 13px;
+  color: #e8e8e8;
+}
+
+.tree-prompt-input {
+  padding: 7px 9px;
+  background: #1c1c1e;
+  border: 1px solid #3a3a3c;
+  border-radius: 6px;
+  color: #f5f5f7;
+  font-size: 13px;
+  outline: none;
+}
+
+.tree-prompt-input:focus {
+  border-color: #0a84ff;
+}
+
+.tree-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.tree-prompt-cancel {
+  padding: 6px 12px;
+  background: transparent;
+  border: 1px solid #3a3a3c;
+  border-radius: 6px;
+  color: #e8e8e8;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tree-prompt-cancel:hover {
+  background: #3a3a3c;
 }
 
 .source-tree .tree-empty {
@@ -3124,6 +3246,86 @@ body {
   -webkit-app-region: no-drag;
 }
 
+/* Decorative aurora glow behind the launcher. Deliberately low-contrast so the
+   content stays the focus, and transform-only drift keeps it GPU-cheap. The
+   oversized, drifting layers are clipped by this viewport-sized box so they
+   never add scrollable overflow to the Home page. */
+.home-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  /* Overall intensity knob — dial up/down without touching the gradients. */
+  opacity: 0.9;
+}
+
+.home-bg::before,
+.home-bg::after {
+  content: '';
+  position: absolute;
+  /* Oversized so the drift never reveals a hard edge. */
+  inset: -25%;
+  background-repeat: no-repeat;
+  will-change: transform;
+}
+
+.home-bg::before {
+  background-image:
+    radial-gradient(
+      42% 48% at 30% 38%,
+      rgba(94, 158, 255, 0.16),
+      transparent 70%
+    ),
+    radial-gradient(
+      40% 44% at 72% 60%,
+      rgba(158, 120, 255, 0.13),
+      transparent 72%
+    );
+  animation: home-aurora-a 32s ease-in-out infinite alternate;
+}
+
+.home-bg::after {
+  background-image:
+    radial-gradient(
+      36% 40% at 58% 22%,
+      rgba(80, 205, 195, 0.11),
+      transparent 74%
+    ),
+    radial-gradient(
+      34% 38% at 20% 72%,
+      rgba(94, 158, 255, 0.1),
+      transparent 74%
+    );
+  animation: home-aurora-b 44s ease-in-out infinite alternate;
+}
+
+@keyframes home-aurora-a {
+  from {
+    transform: translate3d(-3%, -2%, 0) scale(1.05);
+  }
+  to {
+    transform: translate3d(4%, 3%, 0) scale(1.15);
+  }
+}
+
+@keyframes home-aurora-b {
+  from {
+    transform: translate3d(3%, 2%, 0) scale(1.1);
+  }
+  to {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-bg,
+  .home-bg::before,
+  .home-bg::after {
+    animation: none;
+  }
+}
+
 /* While a docked side panel (Search / Code editor) is open, shrink the Home
    page so it sits beside the panel instead of being covered by it. */
 body.side-panel-open .home-page {
@@ -3131,6 +3333,8 @@ body.side-panel-open .home-page {
 }
 
 .home-inner {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -3146,8 +3350,10 @@ body.side-panel-open .home-page {
 
 .home-title {
   margin: 0;
+  font-family: var(--brand-font);
   font-size: 26px;
   font-weight: 650;
+  letter-spacing: -0.3px;
   color: #f5f5f7;
   text-align: center;
 }
@@ -3183,6 +3389,12 @@ body.side-panel-open .home-page {
   gap: 10px;
 }
 
+.home-recents-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .home-recents-title {
   font-size: 11px;
   font-weight: 600;
@@ -3202,9 +3414,18 @@ body.side-panel-open .home-page {
   max-height: 168px;
 }
 
+.home-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .home-recent-item {
-  display: block;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   box-sizing: border-box;
   text-align: left;
   background: transparent;
@@ -3215,21 +3436,55 @@ body.side-panel-open .home-page {
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .home-recent-item:hover {
   background: #2c2c2e;
 }
 
+.home-recent-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .home-recent-service {
+  flex: 0 0 auto;
   color: #a1a1a6;
-  margin-right: 8px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
+}
+
+.home-recent-time {
+  flex: 0 0 auto;
+  color: #636366;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.home-recent-action {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #8e8e93;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.home-recent-action:hover {
+  background: #3a3a3c;
+  color: #f5f5f7;
 }
 
 .link-btn {
@@ -3242,7 +3497,7 @@ body.side-panel-open .home-page {
   padding: 0;
 }
 
-/* Fixed launcher grid: one button per service. */
+/* Fixed launcher grid: one item per service, drag-to-reorderable. */
 .home-services {
   width: 100%;
   max-width: 1000px;
@@ -3253,10 +3508,24 @@ body.side-panel-open .home-page {
   gap: 8px;
 }
 
+.home-service {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  border-radius: 10px;
+}
+
+.home-service.dragging {
+  opacity: 0.5;
+}
+
 .home-service-btn {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   padding: 12px 14px;
   background: #232325;
   border: 1px solid #3a3a3c;
@@ -3281,11 +3550,120 @@ body.side-panel-open .home-page {
   outline-offset: 1px;
 }
 
+.home-service-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0a84ff;
+  opacity: 0;
+}
+
+.home-service.open .home-service-btn {
+  border-color: #0a84ff;
+}
+
+.home-service.open .home-service-dot {
+  opacity: 1;
+}
+
+.home-service-new {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #8e8e93;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+
+.home-service:hover .home-service-new,
+.home-service-new:focus-visible {
+  opacity: 1;
+}
+
+.home-service-new:hover {
+  background: #3a3a3c;
+  color: #f5f5f7;
+}
+
 .home-actions {
   display: flex;
   justify-content: center;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+/* Compact Home status line: indexed / pinned / semantic search. */
+.home-status {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: #8e8e93;
+}
+
+.home-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 0;
+  color: #a1a1a6;
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: 6px;
+}
+
+button.home-status-item {
+  cursor: pointer;
+}
+
+button.home-status-item:hover {
+  color: #f5f5f7;
+  background: #232325;
+}
+
+.home-status-semantic {
+  cursor: default;
+}
+
+.home-status-value {
+  color: #f5f5f7;
+  font-weight: 600;
+}
+
+.home-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8e8e93;
+}
+
+.home-status-dot[data-state='ready'] {
+  background: #5ddc7a;
+}
+
+.home-status-dot[data-state='busy'] {
+  background: #ffd479;
+}
+
+.home-status-dot[data-state='error'] {
+  background: #ff6b6b;
 }
 
 /* On shorter windows, reclaim vertical room so everything still fits. */

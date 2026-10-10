@@ -8,7 +8,12 @@
 // embedding model's input window.
 
 const DEFAULT_MAX_LINES = 400;
-const DEFAULT_MAX_CHARS = 16000;
+// Keep chunks close to the embedding model's 512-token window: the tokenizer
+// truncates `embedText`, so a chunk far larger than the window is embedded from
+// only its first ~512 tokens and its tail is invisible to retrieval. ~2k chars
+// is a conservative ceiling that still splits oversized classes/functions into
+// consecutive pieces (id suffix `#n`) instead of one head-only vector.
+const DEFAULT_MAX_CHARS = 800;
 
 // A line that plausibly opens a top-level declaration. Anchored at column 0 so
 // indented method bodies stay inside their enclosing chunk.

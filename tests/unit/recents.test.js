@@ -23,6 +23,9 @@ describe('matchConversation', () => {
     expect(matchConversation('kimi', 'https://www.kimi.com/chat/k-1')?.id).toBe('k-1');
     expect(matchConversation('claude', 'https://claude.ai/chat/c-9')?.id).toBe('c-9');
     expect(matchConversation('chatgpt', 'https://chatgpt.com/c/g-2')?.id).toBe('g-2');
+    expect(matchConversation('qwen', 'https://chat.qwen.ai/c/q-1')?.id).toBe('q-1');
+    expect(matchConversation('mistral', 'https://chat.mistral.ai/chat/m-1')?.id).toBe('m-1');
+    expect(matchConversation('minimax', 'https://agent.minimax.io/chat/x-1')?.id).toBe('x-1');
   });
 
   it('ignores the new-chat landing pages', () => {
@@ -32,6 +35,10 @@ describe('matchConversation', () => {
     expect(matchConversation('kimi', 'https://www.kimi.com/')).toBeNull();
     expect(matchConversation('claude', 'https://claude.ai/new')).toBeNull();
     expect(matchConversation('chatgpt', 'https://chatgpt.com/')).toBeNull();
+    expect(matchConversation('qwen', 'https://chat.qwen.ai/')).toBeNull();
+    expect(matchConversation('qwen', 'https://chat.qwen.ai/c/new-chat')).toBeNull();
+    expect(matchConversation('mistral', 'https://chat.mistral.ai/')).toBeNull();
+    expect(matchConversation('minimax', 'https://agent.minimax.io/')).toBeNull();
   });
 
   it('rejects a URL belonging to a different service', () => {

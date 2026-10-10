@@ -123,3 +123,41 @@ describe('IPC: global tab history', () => {
     expect(items).toEqual([]);
   });
 });
+
+describe('IPC: Home customization', () => {
+  it('persists and normalizes the service grid order', async () => {
+    await boot();
+    expect(await app.invoke('get-home-service-order')).toEqual([
+      'deepseek', 'gemini', 'glm', 'kimi', 'claude', 'chatgpt',
+      'qwen', 'mistral', 'minimax',
+    ]);
+
+    const saved = await app.invoke('set-home-service-order', [
+      'minimax', 'deepseek', 'bogus', 'minimax',
+    ]);
+    // Known ids only, de-duped and kept first; the rest appended in order.
+    expect(saved[0]).toBe('minimax');
+    expect(saved[1]).toBe('deepseek');
+    expect(saved).toHaveLength(9);
+    expect(saved).not.toContain('bogus');
+    expect(saved).toContain('qwen');
+    expect(app.readSettings().homeServiceOrder).toEqual(['minimax', 'deepseek']);
+  });
+
+  it('removes a single conversation from the reopen history', async () => {
+    await boot();
+    global.__libreideTestHooks.recordNavigation('claude', 'https://claude.ai/chat/c1');
+    global.__libreideTestHooks.recordNavigation('deepseek', 'https://chat.deepseek.com/a/chat/s/abc');
+    expect((await app.invoke('get-tab-history')).items).toHaveLength(2);
+
+    const res = await app.invoke('remove-tab-history', 'https://claude.ai/chat/c1');
+    expect(res.items).toHaveLength(1);
+    const { items } = await app.invoke('get-tab-history');
+    expect(items[0].service).toBe('deepseek');
+  });
+
+  it('reports the pinned files', async () => {
+    await boot();
+    expect(await app.invoke('get-pinned-files')).toEqual([]);
+  });
+});

@@ -36,7 +36,20 @@
   const homeRecents = document.getElementById('homeRecents');
   const homeRecentsList = document.getElementById('homeRecentsList');
   const homeRecentsToggle = document.getElementById('homeRecentsToggle');
+  const homeRecentsExpand = document.getElementById('homeRecentsExpand');
+  const homeIndexBtn = document.getElementById('homeIndexBtn');
+  const homePinnedBtn = document.getElementById('homePinnedBtn');
+  const homeIndexCount = document.getElementById('homeIndexCount');
+  const homePinnedCountEl = document.getElementById('homePinnedCount');
+  const homeSemanticDot = document.getElementById('homeSemanticDot');
+  const homeSemanticText = document.getElementById('homeSemanticText');
   let homeRecentsCollapsed = false;
+  let homeRecentsShowAll = false;
+  let homeServiceOrder = null;   // persisted grid order; seeded from serviceOrder
+  let homeIndexedCount = 0;
+  let homePinnedCount = 0;
+  let semanticStatus = null;     // latest semantic-status payload (Home strip)
+  const HOME_RECENTS_SHOWN = 6;
 
   // ---------- Sources tree / indexed files state ----------
   const indexFileList = document.getElementById('indexFileList');
@@ -172,6 +185,7 @@
   const optCase         = document.getElementById('optCase');
   const optRegex        = document.getElementById('optRegex');
   const optWord         = document.getElementById('optWord');
+  const optSemantic     = document.getElementById('optSemantic');
 
   // ---------- Context pack composer refs ----------
   const packBtn             = document.getElementById('packBtn');
@@ -231,6 +245,7 @@
     mistral: 'Mistral',
     minimax: 'MiniMax',
   };
+  homeServiceOrder = serviceOrder.slice();
 
   async function refreshTabs() {
     try {
@@ -303,17 +318,9 @@
       return;
     }
     for (const item of tabHistoryItems) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tab-history-item';
-      btn.textContent = item.label || item.url;
-      btn.title = item.url;
-      btn.addEventListener('click', async () => {
-        hideTabHistory();
-        await api.openConversation({ service: item.service, url: item.url });
-        await refreshTabs();
-      });
-      tabHistoryMenu.appendChild(btn);
+      tabHistoryMenu.appendChild(
+        createHistoryButton(item, 'tab-history-item')
+      );
     }
   }
 
@@ -409,6 +416,7 @@
       tabsState = (payload && payload.tabs) || [];
       renderTabStrip();
       syncHomeVisibility();
+      renderHomeServices();
     });
   }
   if (api.onTabHistoryUpdated) {
@@ -421,56 +429,212 @@
 
   // ---------- Home launcher (service grid + recents) ----------
 
-  // A static grid: one button per configured service. Clicking opens (or
-  // focuses) that service's chat tab. No usage tracking or ordering state.
+  function homeTabForService(service) {
+    return (tabsState || []).find(
+      (t) => t && t.kind === 'chat' && t.service === service
+    ) || null;
+  }
+
+  // Focus an already-open chat for this service, else open a fresh tab.
+  function homeOpenService(service) {
+    const tab = homeTabForService(service);
+    if (tab) {
+      Promise.resolve(api.activateTab(tab.id)).then(refreshTabs).catch(() => {});
+      return;
+    }
+    openServiceTab(service);
+  }
+
+  async function persistHomeServiceOrder() {
+    if (typeof api.setHomeServiceOrder !== 'function') return;
+    try {
+      const saved = await api.setHomeServiceOrder(homeServiceOrder);
+      if (Array.isArray(saved) && saved.length) homeServiceOrder = saved;
+    } catch {}
+  }
+
+  // A grid: one item per configured service, drag-to-reorderable. Clicking the
+  // button focuses an open tab (else opens one); the ＋ always opens a new one.
   function renderHomeServices() {
     if (!homeServices) return;
+    const order =
+      homeServiceOrder && homeServiceOrder.length ? homeServiceOrder : serviceOrder;
     homeServices.replaceChildren();
-    for (const service of serviceOrder) {
+    for (const service of order) {
       const label = SERVICE_LABELS[service] || service;
+      const openTab = homeTabForService(service);
+
+      const item = document.createElement('div');
+      item.className = 'home-service' + (openTab ? ' open' : '');
+      item.dataset.service = service;
+      item.draggable = true;
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'home-service-btn';
-      btn.textContent = label;
-      btn.title = `Open ${label}`;
-      btn.addEventListener('click', () => openServiceTab(service));
-      homeServices.appendChild(btn);
+      btn.title = openTab ? `Focus ${label}` : `Open ${label}`;
+      const dot = document.createElement('span');
+      dot.className = 'home-service-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.className = 'home-service-label';
+      text.textContent = label;
+      btn.appendChild(dot);
+      btn.appendChild(text);
+      btn.addEventListener('click', () => homeOpenService(service));
+      item.appendChild(btn);
+
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'home-service-new';
+      add.textContent = '＋';
+      add.title = `New ${label} chat`;
+      add.setAttribute('aria-label', `New ${label} chat`);
+      add.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openServiceTab(service);
+      });
+      item.appendChild(add);
+
+      item.addEventListener('dragstart', (e) => {
+        item.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', service); } catch {}
+      });
+      item.addEventListener('dragend', () => item.classList.remove('dragging'));
+      item.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+      });
+      item.addEventListener('drop', (e) => {
+        e.preventDefault();
+        let from = '';
+        try { from = e.dataTransfer.getData('text/plain'); } catch {}
+        if (!from || from === service) return;
+        const list = order.slice();
+        const fi = list.indexOf(from);
+        const ti = list.indexOf(service);
+        if (fi < 0 || ti < 0) return;
+        list.splice(fi, 1);
+        list.splice(ti, 0, from);
+        homeServiceOrder = list;
+        renderHomeServices();
+        persistHomeServiceOrder();
+      });
+
+      homeServices.appendChild(item);
     }
+  }
+
+  // Relative timestamp for recents, e.g. "5m ago", "3h ago", "2d ago".
+  function formatRelativeTime(ts) {
+    const t = Number(ts);
+    if (!Number.isFinite(t) || t <= 0) return '';
+    const min = Math.round((Date.now() - t) / 60000);
+    if (min < 1) return 'just now';
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.round(min / 60);
+    if (hr < 24) return `${hr}h ago`;
+    const day = Math.round(hr / 24);
+    if (day < 7) return `${day}d ago`;
+    const wk = Math.round(day / 7);
+    if (wk < 5) return `${wk}w ago`;
+    return new Date(t).toLocaleDateString();
+  }
+
+  // Shared history activation so Home and the toolbar reopen menu behave alike.
+  async function openHistoryItem(item) {
+    hideTabHistory();
+    await api.openConversation({ service: item.service, url: item.url });
+    await refreshTabs();
+  }
+
+  function createHistoryButton(item, className) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = className;
+    btn.textContent = item.label || item.url;
+    btn.title = item.url;
+    btn.addEventListener('click', () => openHistoryItem(item));
+    return btn;
   }
 
   // Recent conversations, sourced from the shared tab history (the same list the
   // toolbar's "reopen" menu uses). Lets Home be a resume hub, not an empty box.
   function renderHomeRecents() {
     if (!homeRecents || !homeRecentsList) return;
-    const items = (tabHistoryItems || []).slice(0, 6);
-    if (items.length === 0) {
-      homeRecents.classList.add('hidden');
-      return;
+    const all = tabHistoryItems || [];
+    const items = all.slice(0, homeRecentsShowAll ? all.length : HOME_RECENTS_SHOWN);
+    homeRecents.classList.toggle('hidden', items.length === 0);
+    if (homeRecentsExpand) {
+      homeRecentsExpand.classList.toggle('hidden', all.length <= HOME_RECENTS_SHOWN);
+      homeRecentsExpand.textContent = homeRecentsShowAll ? 'Show less' : 'Show all';
     }
-    homeRecents.classList.remove('hidden');
-    homeRecentsList.replaceChildren();
-    for (const item of items) {
-      const li = document.createElement('li');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'home-recent-item';
-      btn.title = item.label || item.url;
-      const svc = document.createElement('span');
-      svc.className = 'home-recent-service';
-      svc.textContent = SERVICE_LABELS[item.service] || item.service || '';
-      btn.appendChild(svc);
-      btn.appendChild(document.createTextNode(item.label || item.url));
-      btn.addEventListener('click', async () => {
-        await api.openConversation({ service: item.service, url: item.url });
-        await refreshTabs();
-      });
-      li.appendChild(btn);
-      homeRecentsList.appendChild(li);
-    }
-    homeRecentsList.classList.toggle('hidden', homeRecentsCollapsed);
     if (homeRecentsToggle) {
       homeRecentsToggle.textContent = homeRecentsCollapsed ? 'Show' : 'Hide';
     }
+    homeRecentsList.replaceChildren();
+    for (const item of items) {
+      const li = document.createElement('li');
+      li.className = 'home-recent-row';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'home-recent-item';
+      btn.title = item.url;
+      const svc = document.createElement('span');
+      svc.className = 'home-recent-service';
+      svc.textContent = SERVICE_LABELS[item.service] || item.service || '';
+      const label = document.createElement('span');
+      label.className = 'home-recent-label';
+      label.textContent = item.label || item.url;
+      btn.appendChild(svc);
+      btn.appendChild(label);
+      btn.addEventListener('click', () => openHistoryItem(item));
+      li.appendChild(btn);
+
+      const time = formatRelativeTime(item.ts);
+      if (time) {
+        const timeEl = document.createElement('span');
+        timeEl.className = 'home-recent-time';
+        timeEl.textContent = time;
+        li.appendChild(timeEl);
+      }
+
+      const serviceLabel = SERVICE_LABELS[item.service] || item.service || '';
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'home-recent-action';
+      add.textContent = '＋';
+      add.title = `New ${serviceLabel} chat`;
+      add.setAttribute('aria-label', `New ${serviceLabel} chat`);
+      add.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (item.service) openServiceTab(item.service);
+      });
+      li.appendChild(add);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'home-recent-action home-recent-remove';
+      remove.textContent = '✕';
+      remove.title = 'Remove from history';
+      remove.setAttribute('aria-label', 'Remove from history');
+      remove.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (typeof api.removeTabHistory === 'function') {
+          try {
+            const res = await api.removeTabHistory(item.url);
+            if (res && Array.isArray(res.items)) tabHistoryItems = res.items;
+          } catch {}
+        }
+        renderHomeRecents();
+      });
+      li.appendChild(remove);
+
+      homeRecentsList.appendChild(li);
+    }
+    homeRecentsList.classList.toggle('hidden', homeRecentsCollapsed);
   }
 
   async function refreshHomeRecents() {
@@ -481,6 +645,44 @@
       // Keep whatever is already rendered rather than flashing empty.
     }
     renderHomeRecents();
+  }
+
+  async function refreshHomeServiceOrder() {
+    if (typeof api.getHomeServiceOrder === 'function') {
+      try {
+        const order = await api.getHomeServiceOrder();
+        if (Array.isArray(order) && order.length) homeServiceOrder = order;
+      } catch {}
+    }
+    renderHomeServices();
+  }
+
+  async function refreshHomePinned() {
+    try {
+      const list = typeof api.getPinnedFiles === 'function' ? await api.getPinnedFiles() : [];
+      homePinnedCount = Array.isArray(list) ? list.length : 0;
+    } catch {
+      homePinnedCount = 0;
+    }
+    renderHomeStatus();
+  }
+
+  // Compact status line: indexed files, pinned files, semantic-search state.
+  function renderHomeStatus() {
+    if (homeIndexCount) homeIndexCount.textContent = String(homeIndexedCount);
+    if (homePinnedCountEl) homePinnedCountEl.textContent = String(homePinnedCount);
+    if (homePinnedBtn) homePinnedBtn.classList.toggle('hidden', homePinnedCount === 0);
+    if (!homeSemanticText) return;
+    const st = semanticStatus || {};
+    let text = 'Semantic: off';
+    let state = 'off';
+    if (st.error) { text = 'Semantic: unavailable'; state = 'error'; }
+    else if (st.downloading) { text = 'Semantic: downloading…'; state = 'busy'; }
+    else if (st.indexing) { text = 'Semantic: indexing…'; state = 'busy'; }
+    else if (st.enabled && st.ready) { text = 'Semantic: ready'; state = 'ready'; }
+    else if (st.enabled) { text = 'Semantic: starting…'; state = 'busy'; }
+    homeSemanticText.textContent = text;
+    if (homeSemanticDot) homeSemanticDot.dataset.state = state;
   }
 
   if (homeContextBtn) {
@@ -509,6 +711,14 @@
       renderHomeRecents();
     });
   }
+  if (homeRecentsExpand) {
+    homeRecentsExpand.addEventListener('click', () => {
+      homeRecentsShowAll = !homeRecentsShowAll;
+      renderHomeRecents();
+    });
+  }
+  if (homeIndexBtn) homeIndexBtn.addEventListener('click', () => openSources());
+  if (homePinnedBtn) homePinnedBtn.addEventListener('click', () => openSources());
 
   // ---------- Sources & files panel ----------
 
@@ -1190,6 +1400,154 @@
     return btn;
   }
 
+  // ---------- Tree context menu (right-click a folder to create) ----------
+  //
+  // One floating menu shared by the Sources overlay and the IDE explorer. It is
+  // re-created on each open and torn down on any outside interaction, so no
+  // persistent state has to be reconciled when the tree re-renders.
+
+  let treeContextMenu = null;
+
+  function hideTreeContextMenu() {
+    if (treeContextMenu) {
+      treeContextMenu.remove();
+      treeContextMenu = null;
+    }
+  }
+
+  function showTreeContextMenu(x, y, items) {
+    hideTreeContextMenu();
+    const menu = document.createElement('div');
+    menu.className = 'tree-context-menu';
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tree-context-item';
+      btn.textContent = item.label;
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        hideTreeContextMenu();
+        await item.onSelect();
+      });
+      menu.appendChild(btn);
+    }
+    // Render off-screen first so the size is known, then clamp inside the window.
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+    treeContextMenu = menu;
+  }
+
+  // Electron does not implement window.prompt(), so this is a minimal in-app
+  // single-line text dialog resolved by OK/Enter or Cancel/Escape.
+  function promptText(message, defaultValue = '') {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'tree-prompt-overlay';
+      const box = document.createElement('div');
+      box.className = 'tree-prompt-box';
+
+      const label = document.createElement('div');
+      label.className = 'tree-prompt-message';
+      label.textContent = message;
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'tree-prompt-input';
+      input.value = defaultValue;
+      input.spellcheck = false;
+
+      const actions = document.createElement('div');
+      actions.className = 'tree-prompt-actions';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'tree-prompt-cancel';
+      cancel.textContent = 'Cancel';
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'tree-prompt-ok primary-btn small';
+      ok.textContent = 'Create';
+
+      actions.append(cancel, ok);
+      box.append(label, input, actions);
+      overlay.appendChild(box);
+      document.body.appendChild(overlay);
+
+      const finish = (value) => {
+        overlay.remove();
+        document.removeEventListener('keydown', onKey, true);
+        overlay.removeEventListener('mousedown', onBackdrop);
+        resolve(value);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.stopPropagation(); finish(null); }
+        else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(input.value); }
+      };
+      const onBackdrop = (e) => { if (e.target === overlay) finish(null); };
+
+      cancel.addEventListener('click', () => finish(null));
+      ok.addEventListener('click', () => finish(input.value));
+      document.addEventListener('keydown', onKey, true);
+      overlay.addEventListener('mousedown', onBackdrop);
+      setTimeout(() => { input.focus(); input.select(); }, 0);
+    });
+  }
+
+  // Right-click on a folder row offers "New file" / "New folder"; `dir` is the
+  // absolute directory the new entry lands in and `expand` (optional) reveals it.
+  function attachCreateContextMenu(row, dir, expand) {
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showTreeContextMenu(e.clientX, e.clientY, [
+        { label: 'New file…', onSelect: () => createEntryInDir(dir, 'file', expand) },
+        { label: 'New folder…', onSelect: () => createEntryInDir(dir, 'folder', expand) },
+      ]);
+    });
+  }
+
+  async function createEntryInDir(dir, kind, expand) {
+    const isFolder = kind === 'folder';
+    const entered = await promptText(
+      `${isFolder ? 'New folder' : 'New file'} name (relative to this folder):`,
+    );
+    if (entered == null) return;
+    const name = entered.trim();
+    if (!name) return;
+
+    const target = joinPath(dir, name);
+    const res = isFolder
+      ? await api.createFolder({ folderPath: target })
+      : await api.createFile({ filePath: target });
+    if (!res || !res.ok) {
+      window.alert((res && res.error) || `Could not create ${isFolder ? 'folder' : 'file'}`);
+      return;
+    }
+
+    // The on-disk listing changed: expand the target folder, drop both panels'
+    // cached scans, and redraw so the new entry appears without waiting for the
+    // file watcher.
+    if (typeof expand === 'function') expand();
+    sourceFiles.clear();
+    ideFilesCache.clear();
+    try { await refreshSources(); } catch { /* overlay may be closed */ }
+    if (ideOpen) {
+      try { await refreshIdeTree(); } catch { /* ignore */ }
+      if (!isFolder) await openFileInIde(res.path);
+    }
+  }
+
+  document.addEventListener('click', hideTreeContextMenu);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hideTreeContextMenu();
+  });
+  window.addEventListener('resize', hideTreeContextMenu);
+  window.addEventListener('blur', hideTreeContextMenu);
+  document.addEventListener('scroll', hideTreeContextMenu, true);
+
   // Render a multi-root file tree into `container`, shared by the Sources modal
   // (with per-file scope controls) and the IDE view (click-to-open only). `ctx`:
   //   expandedSources / expandedDirs  Sets of source paths and `${src}\0${rel}`
@@ -1302,6 +1660,7 @@
     // Clicking anywhere on the folder line toggles it; the expander, scope
     // checkbox, and remove button stop propagation so they never double-toggle.
     row.addEventListener('click', toggle);
+    attachCreateContextMenu(row, source.path, () => ctx.expandedSources.add(source.path));
 
     li.appendChild(row);
 
@@ -1348,7 +1707,18 @@
     const root = { dirs: new Map(), files: [] };
     for (const f of files) {
       const rel = normalizeRel(f.relPath);
-      const parts = rel.split('/');
+      const parts = rel.split('/').filter(Boolean);
+      if (f.isDir) {
+        // A directory record (possibly empty) just materializes its node(s).
+        let node = root;
+        for (const part of parts) {
+          if (!node.dirs.has(part)) {
+            node.dirs.set(part, { name: part, dirs: new Map(), files: [] });
+          }
+          node = node.dirs.get(part);
+        }
+        continue;
+      }
       const name = parts.pop();
       let node = root;
       for (const part of parts) {
@@ -1395,6 +1765,7 @@
     let total = 0;
     let enabled = 0;
     for (const f of allFiles) {
+      if (f.isDir) continue;
       if (normalizeRel(f.relPath).startsWith(prefix)) {
         total++;
         if (f.enabled) enabled++;
@@ -1418,6 +1789,7 @@
     // Clicking anywhere on the folder line toggles it; the expander and the
     // scope checkbox stop propagation so they never double-toggle.
     row.addEventListener('click', toggle);
+    attachCreateContextMenu(row, joinPath(source.path, entry.rel), () => ctx.expandedDirs.add(key));
     if (ctx.showScopeControls) {
       row.appendChild(makeSpacer());
       row.appendChild(makeCount(`${enabled}/${total}`));
@@ -1489,6 +1861,10 @@
       // IDE mode: clicking anywhere else on the row opens the file too.
       row.addEventListener('click', () => ctx.onOpenFile(f.path));
     }
+
+    // Right-click a file to create a sibling: target its containing directory.
+    const relDir = normalizeRel(entry.rel).replace(/[\\/][^\\/]*$/, '');
+    attachCreateContextMenu(row, relDir ? joinPath(source.path, relDir) : source.path);
     return row;
   }
 
@@ -1517,6 +1893,8 @@
     if (indexCount) indexCount.textContent = String(count);
     if (sourcesStatus) sourcesStatus.textContent = text;
     if (sourcesIndexCount) sourcesIndexCount.textContent = String(count);
+    homeIndexedCount = count;
+    renderHomeStatus();
   }
 
   // ---------- Indexed files list ----------
@@ -1616,6 +1994,7 @@
   if (api.onIndexUpdated) {
     api.onIndexUpdated(async () => {
       await refreshIndexStatus();
+      await refreshHomePinned();
       if (sourcesPanel && !sourcesPanel.classList.contains('hidden')) {
         await refreshIndexedFiles();
         await refreshSources();
@@ -2008,6 +2387,15 @@
         details.className = 'result-hit';
 
         const summary = document.createElement('summary');
+        if (hit.origin === 'semantic') {
+          const semBadge = document.createElement('span');
+          semBadge.className = 'result-semantic-badge';
+          semBadge.textContent = '✦';
+          semBadge.title = hit.semanticSymbol
+            ? `Semantic match · ${hit.semanticSymbol}`
+            : 'Semantic match';
+          summary.appendChild(semBadge);
+        }
         const lineEl = document.createElement('span');
         lineEl.className = 'result-line';
         lineEl.textContent = ':' + hit.line;
@@ -2075,6 +2463,7 @@
       caseSensitive: !!(optCase && optCase.checked),
       regex:         !!(optRegex && optRegex.checked),
       wholeWord:     !!(optWord && optWord.checked),
+      semantic:      !!(optSemantic && optSemantic.checked),
     };
     lastSearchOpts = opts;
 
@@ -2101,10 +2490,17 @@
       const n = results.length;
       const fileCount = new Set(results.map((r) => r.path)).size;
       const nameN = Array.isArray(fileHits) ? fileHits.length : 0;
+      const sem = res.semantic;
+      const semNote = sem
+        ? (sem.used
+            ? ` · ${sem.semanticCandidates} semantic`
+            : ' · semantic unavailable')
+        : '';
       if (searchStatus) {
         searchStatus.textContent =
           `${n} match${n === 1 ? '' : 'es'} in ${fileCount} file${fileCount === 1 ? '' : 's'}` +
           (nameN ? ` · ${nameN} file name${nameN === 1 ? '' : 's'}` : '') +
+          semNote +
           (res.truncated ? ' (truncated)' : '') +
           (res.note ? ` — ${res.note}` : '');
       }
@@ -2173,12 +2569,15 @@
   let semanticEnabled = false;
   let semanticBannerDismissed = false;
   let semanticIndexing = false;
+  let optSemanticInitialized = false;
 
   // Render the onboarding banner from a semantic-status payload.
   // States: intro -> downloading -> indexing -> ready, or error.
   function renderSemanticBanner(status) {
     if (!semanticBanner) return;
     const st = status || {};
+    semanticStatus = st;
+    renderHomeStatus();
     const enabled = Boolean(st.enabled);
     const downloading = Boolean(st.downloading);
     const indexing = Boolean(st.indexing);
@@ -2186,6 +2585,12 @@
 
     // Keep the checkbox in sync with the persisted state at all times.
     if (packSemantic) packSemantic.checked = enabled;
+    // Seed the search-panel toggle once from the persisted state; afterwards it
+    // is a per-search filter the user controls freely.
+    if (optSemantic && !optSemanticInitialized) {
+      optSemantic.checked = enabled;
+      optSemanticInitialized = true;
+    }
 
     // Ready + enabled: fold the banner away.
     if (enabled && st.ready && !busy) {
@@ -4715,11 +5120,20 @@
   // ---------- Initialization ----------
 
   (async function init() {
+    // Paint the launcher up front. The startup calls below are best-effort and
+    // some can be slow (e.g. a semantic-index rebuild on a cold start), so
+    // render the service grid immediately and run them concurrently: no single
+    // call should be able to leave Home empty or block the others.
     renderHomeServices();
-    await refreshIndexStatus();
-    await syncPanelWidth();
-    await refreshTabs();
-    await refreshTabHistory();
-    await refreshSemanticBanner();
+
+    await Promise.allSettled([
+      refreshIndexStatus(),
+      syncPanelWidth(),
+      refreshTabs(),
+      refreshTabHistory(),
+      refreshSemanticBanner(),
+      refreshHomeServiceOrder(),
+      refreshHomePinned(),
+    ]);
   })();
 })();

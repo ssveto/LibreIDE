@@ -7,14 +7,53 @@
     <link rel="stylesheet" href="style.css" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self';"
     />
   </head>
   <body>
     <!-- Top toolbar -->
     <div id="toolbar">
       <div class="brand">
-        <span class="logo">◆</span>
+        <svg
+          class="logo"
+          viewBox="0 0 24 24"
+          width="20"
+          height="20"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <defs>
+            <linearGradient
+              id="libreideLogoGrad"
+              x1="0"
+              y1="0"
+              x2="1"
+              y2="1"
+            >
+              <stop offset="0" stop-color="#5b43e6" />
+              <stop offset="1" stop-color="#8736e9" />
+            </linearGradient>
+          </defs>
+          <rect
+            x="0"
+            y="0"
+            width="24"
+            height="24"
+            rx="5.4"
+            fill="url(#libreideLogoGrad)"
+          />
+          <g
+            fill="none"
+            stroke="#fff"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M9 7 L4.8 12 L9 17" />
+            <path d="M14.2 6.4 L9.8 17.6" />
+            <path d="M15 7 L19.2 12 L15 17" />
+          </g>
+        </svg>
         <span class="brand-name">LibreIDE</span>
       </div>
 
@@ -254,6 +293,11 @@
         <label class="opt"><input type="checkbox" id="optRegex" /> Regex</label>
         <label class="opt"
           ><input type="checkbox" id="optWord" /> Whole word</label
+        >
+        <label
+          class="opt"
+          title="Also search by meaning using a local embedding index"
+          ><input type="checkbox" id="optSemantic" /> Semantic</label
         >
       </div>
 
@@ -788,6 +832,7 @@
 
     <!-- Home / universal landing page (launcher) -->
     <div id="homePage" class="home-page hidden">
+      <div class="home-bg" aria-hidden="true"></div>
       <div class="home-inner">
         <h1 class="home-title">LibreIDE</h1>
         <p class="home-subtitle">
@@ -805,9 +850,18 @@
         <section id="homeRecents" class="home-recents hidden">
           <div class="home-recents-head">
             <span class="home-recents-title">Recent conversations</span>
-            <button id="homeRecentsToggle" class="link-btn" type="button">
-              Hide
-            </button>
+            <div class="home-recents-head-actions">
+              <button
+                id="homeRecentsExpand"
+                class="link-btn hidden"
+                type="button"
+              >
+                Show all
+              </button>
+              <button id="homeRecentsToggle" class="link-btn" type="button">
+                Hide
+              </button>
+            </div>
           </div>
           <ul id="homeRecentsList" class="home-recents-list"></ul>
         </section>
@@ -845,6 +899,35 @@
           >
             Terminal
           </button>
+        </div>
+
+        <div id="homeStatus" class="home-status" aria-live="polite">
+          <button
+            id="homeIndexBtn"
+            class="home-status-item"
+            type="button"
+            title="Open Sources &amp; files"
+          >
+            <span id="homeIndexCount" class="home-status-value">0</span>
+            <span class="home-status-label">indexed</span>
+          </button>
+          <button
+            id="homePinnedBtn"
+            class="home-status-item"
+            type="button"
+            title="Open pinned files in Sources &amp; files"
+          >
+            <span id="homePinnedCount" class="home-status-value">0</span>
+            <span class="home-status-label">pinned</span>
+          </button>
+          <span id="homeSemanticStatus" class="home-status-item home-status-semantic">
+            <span
+              id="homeSemanticDot"
+              class="home-status-dot"
+              aria-hidden="true"
+            ></span>
+            <span id="homeSemanticText">Semantic: off</span>
+          </span>
         </div>
       </div>
     </div>

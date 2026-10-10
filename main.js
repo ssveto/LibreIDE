@@ -30,6 +30,7 @@ const {
   formatPack,
   estimateTokens,
   findStaleItems,
+  fuseSearchResults,
   normalizeBudget: normalizePackBudget,
 } = require('./main/contextPack');
 const { expandSourceRename } = require('./main/sourceRename');
@@ -234,11 +235,12 @@ let settings = {
   packPrompt: '',
   recentConversations: {},
   tabHistory: [],
+  homeServiceOrder: [],
   terminalHeight: null,
   contextPackBudget: 32 * 1024,
   refinePrompts: true,
   semanticEnabled: false,
-  semanticRerankAlpha: 0.5,
+  semanticRerankAlpha: 1,
   watchResponses: false,
 };
 
@@ -422,13 +424,15 @@ try {
     settings.recentConversations = {};
   }
   if (!Array.isArray(settings.tabHistory)) settings.tabHistory = [];
+  if (!Array.isArray(parsed.homeServiceOrder)) settings.homeServiceOrder = [];
+  else settings.homeServiceOrder = parsed.homeServiceOrder.filter((s) => typeof s === 'string');
   settings.contextPackBudget = normalizePackBudget(settings.contextPackBudget);
   settings.promptLibrary = normalizePromptLibrary(parsed.promptLibrary, settings.editPrompt);
   if (typeof settings.packPrompt !== 'string') settings.packPrompt = '';
   if (typeof settings.refinePrompts !== 'boolean') settings.refinePrompts = true;
   if (typeof settings.semanticEnabled !== 'boolean') settings.semanticEnabled = false;
   if (typeof settings.semanticRerankAlpha !== 'number' || settings.semanticRerankAlpha < 0 || settings.semanticRerankAlpha > 1) {
-    settings.semanticRerankAlpha = 0.5;
+    settings.semanticRerankAlpha = 1;
   }
   if (typeof settings.watchResponses !== 'boolean') settings.watchResponses = false;
 } catch {
@@ -601,6 +605,29 @@ function pushTabHistory(service, url, title = '') {
   );
   saveSettings();
   broadcastTabHistory();
+}
+
+// Home's service grid order: stored order first (known ids only, de-duped),
+// then any service the user has never reordered appended in the default order.
+function homeServiceOrderPayload() {
+  const known = Object.keys(CHAT_URLS);
+  const seen = new Set();
+  const out = [];
+  for (const s of Array.isArray(settings.homeServiceOrder) ? settings.homeServiceOrder : []) {
+    if (known.includes(s) && !seen.has(s)) { seen.add(s); out.push(s); }
+  }
+  for (const s of known) if (!seen.has(s)) out.push(s);
+  return out;
+}
+
+function normalizeHomeServiceOrder(order) {
+  const known = Object.keys(CHAT_URLS);
+  const seen = new Set();
+  const out = [];
+  for (const s of Array.isArray(order) ? order : []) {
+    if (known.includes(s) && !seen.has(s)) { seen.add(s); out.push(s); }
+  }
+  return out;
 }
 
 // Record a navigation for a specific tab: tab URL plus the global
@@ -1286,6 +1313,26 @@ function rerankOptions() {
   return rerankerCache;
 }
 
+// Query the semantic index and rerank the candidates, or return null when the
+// query is empty or the index is unavailable. Shared by the context-pack
+// builder and the search panel so both retrieve the same way.
+async function querySemantic(text, limit = 40) {
+  const q = text == null ? '' : String(text);
+  if (!q.trim()) return null;
+  try {
+    const idx = await ensureSemanticIndexer();
+    const raw = await idx.query(q, limit);
+    // Rerank before fusion so exact identifier/keyword matches rise above
+    // merely-similar neighbours (see main/embed/reranker.js). `alpha >= 1`
+    // means reranking is disabled, so skip the work entirely.
+    const { alpha, rerank } = rerankOptions();
+    return raw.length && alpha < 1 ? rerank(q, raw) : raw;
+  } catch (err) {
+    console.warn('[main] semantic query failed:', err.message);
+    return null;
+  }
+}
+
 // ---------- Edit-mode state ----------
 let editMode = false;
 const editSet = new Set();                       
@@ -1432,6 +1479,49 @@ ipcMain.handle('save-file', async (_e, payload = {}) => {
   }
 });
 
+// Create a new, empty file. `wx` refuses to clobber an existing path, so a
+// repeated create surfaces as a clean error instead of truncating the file.
+ipcMain.handle('create-file', async (_e, payload = {}) => {
+  try {
+    const { filePath } = payload;
+    if (typeof filePath !== 'string' || !filePath.trim()) {
+      return { ok: false, error: 'Invalid path' };
+    }
+    const abs = path.resolve(filePath);
+    const parent = path.dirname(abs);
+    if (!isInsideWorkspace(abs, allSourcePaths()) ||
+        !isInsideWorkspace(parent, allSourcePaths())) {
+      return { ok: false, error: 'Path outside workspace' };
+    }
+    // Nested names (e.g. "components/Button.jsx") get their folders created.
+    await fs.promises.mkdir(parent, { recursive: true });
+    const handle = await fs.promises.open(abs, 'wx');
+    await handle.close();
+    return { ok: true, path: abs };
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return { ok: false, error: 'File already exists' };
+    return { ok: false, error: err.message };
+  }
+});
+
+// Create a folder (idempotent: mkdir recursive is a no-op if it exists).
+ipcMain.handle('create-folder', async (_e, payload = {}) => {
+  try {
+    const { folderPath } = payload;
+    if (typeof folderPath !== 'string' || !folderPath.trim()) {
+      return { ok: false, error: 'Invalid path' };
+    }
+    const abs = path.resolve(folderPath);
+    if (!isInsideWorkspace(abs, allSourcePaths())) {
+      return { ok: false, error: 'Path outside workspace' };
+    }
+    await fs.promises.mkdir(abs, { recursive: true });
+    return { ok: true, path: abs };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
 ipcMain.handle('search-files', (event, query) => {
   try {
     const q = (query || '').toLowerCase();
@@ -1465,7 +1555,13 @@ ipcMain.handle('search-files', (event, query) => {
 
 ipcMain.handle('search-contents', async (_e, opts = {}) => {
   try {
-    return await searchWorkspace({
+    // Per-request opt-in wins; otherwise follow the persisted toggle (same
+    // precedence as build-context-pack).
+    const wantSemantic = opts.semantic === undefined
+      ? settings.semanticEnabled === true
+      : opts.semantic === true;
+
+    const scan = await searchWorkspace({
       opts: {
         query: opts.query || '',
         caseSensitive: Boolean(opts.caseSensitive),
@@ -1476,6 +1572,16 @@ ipcMain.handle('search-contents', async (_e, opts = {}) => {
       files: fileIndexer.index,
       disabledPaths: settings.disabledPaths || [],
     });
+
+    if (!wantSemantic || !String(opts.query || '').trim()) return scan;
+
+    // Semantic retrieval can stand on its own, but when it is unavailable we
+    // simply keep the lexical results rather than failing the search.
+    const semanticResults = await querySemantic(opts.query, 40);
+    if (!Array.isArray(semanticResults) || semanticResults.length === 0) {
+      return { ...scan, semantic: { used: false, reason: 'unavailable' } };
+    }
+    return fuseSearchResults(scan, semanticResults, { limit: 200 });
   } catch (err) {
     return { ok: false, engine: 'rg', command: null, results: [], truncated: false,
       error: err.message };
@@ -1495,18 +1601,7 @@ ipcMain.handle('build-context-pack', async (_e, opts = {}) => {
     let semanticResults = null;
     if (wantSemantic) {
       const text = (opts.semanticQuery != null ? String(opts.semanticQuery) : String(opts.query || ''));
-      if (text.trim()) {
-        try {
-          const idx = await ensureSemanticIndexer();
-          const raw = await idx.query(text, 40);
-          // Rerank before fusion so exact identifier/keyword matches rise above
-          // merely-similar neighbours (see main/embed/reranker.js).
-          semanticResults = raw.length ? rerankOptions().rerank(text, raw) : raw;
-        } catch (err) {
-          console.warn('[main] semantic query failed:', err.message);
-          semanticResults = null;
-        }
-      }
+      semanticResults = await querySemantic(text, 40);
     }
 
     return await buildContextPack({
@@ -1669,12 +1764,12 @@ ipcMain.handle('set-semantic-enabled', (_e, on) => {
 });
 
 ipcMain.handle('get-semantic-rerank-alpha', () => (
-  typeof settings.semanticRerankAlpha === 'number' ? settings.semanticRerankAlpha : 0.5
+  typeof settings.semanticRerankAlpha === 'number' ? settings.semanticRerankAlpha : 1
 ));
 
 ipcMain.handle('set-semantic-rerank-alpha', (_e, value) => {
   const v = Number(value);
-  settings.semanticRerankAlpha = Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.5;
+  settings.semanticRerankAlpha = Number.isFinite(v) && v >= 0 && v <= 1 ? v : 1;
   rerankerCache = null;
   saveSettings();
   return settings.semanticRerankAlpha;
@@ -2651,6 +2746,8 @@ ipcMain.handle('set-file-pinned', (_e, filePath, pinned) => {
 
 ipcMain.handle('get-index-size', () => fileIndexer.index.length);
 
+ipcMain.handle('get-pinned-files', () => (settings.pinnedFiles || []).slice());
+
 ipcMain.handle('list-indexed-files', () => {
   return fileIndexer.index
     .slice()
@@ -2723,6 +2820,27 @@ ipcMain.handle('tab-close', (_e, id) => {
 });
 
 ipcMain.handle('get-tab-history', () => ({ items: tabHistoryPayload() }));
+
+// Forget a single conversation from the global reopen history (Home / toolbar).
+ipcMain.handle('remove-tab-history', (_e, url) => {
+  const prev = Array.isArray(settings.tabHistory) ? settings.tabHistory : [];
+  const next = prev.filter((e) => !e || e.url !== url);
+  if (next.length !== prev.length) {
+    settings.tabHistory = next;
+    saveSettings();
+    broadcastTabHistory();
+  }
+  return { items: tabHistoryPayload() };
+});
+
+// Home's drag-to-reorder service grid order.
+ipcMain.handle('get-home-service-order', () => homeServiceOrderPayload());
+
+ipcMain.handle('set-home-service-order', (_e, order) => {
+  settings.homeServiceOrder = normalizeHomeServiceOrder(order);
+  saveSettings();
+  return homeServiceOrderPayload();
+});
 
 // ---------- IPC: Quick bar (new chat + recent conversations) ----------
 

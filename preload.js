@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   setPathEnabled: (path, enabled) => ipcRenderer.invoke('set-path-enabled', path, enabled),
   setFilePinned: (path, pinned) => ipcRenderer.invoke('set-file-pinned', path, pinned),
   getIndexSize: () => ipcRenderer.invoke('get-index-size'),
+  getPinnedFiles: () => ipcRenderer.invoke('get-pinned-files'),
   listIndexedFiles: () => ipcRenderer.invoke('list-indexed-files'),
   searchContents: (opts) => ipcRenderer.invoke('search-contents', opts),
   searchFiles: (query) => ipcRenderer.invoke('search-files', query),
@@ -28,6 +29,8 @@ contextBridge.exposeInMainWorld('api', {
   // File read/write (workspace-confined in main)
   readFile: (filePath) => ipcRenderer.invoke('get-file-content', filePath),
   saveFile: (payload) => ipcRenderer.invoke('save-file', payload),
+  createFile: (payload) => ipcRenderer.invoke('create-file', payload),
+  createFolder: (payload) => ipcRenderer.invoke('create-folder', payload),
 
   // Index status push
   onIndexUpdated: (cb) => {
@@ -52,6 +55,9 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('tabs-updated', h);
   },
   getTabHistory: () => ipcRenderer.invoke('get-tab-history'),
+  removeTabHistory: (url) => ipcRenderer.invoke('remove-tab-history', url),
+  getHomeServiceOrder: () => ipcRenderer.invoke('get-home-service-order'),
+  setHomeServiceOrder: (order) => ipcRenderer.invoke('set-home-service-order', order),
   onTabHistoryUpdated: (cb) => {
     const h = (_e, payload) => cb(payload);
     ipcRenderer.on('tab-history-updated', h);

@@ -99,7 +99,7 @@ async function collectPacks({ cases, roots, records, semantic, budgetBytes = DEF
   const results = new Map();
   for (const c of cases) {
     let semanticResults = await semantic.query(c.query, 40);
-    if (rerank) semanticResults = await rerank(c, semanticResults);
+    if (rerank) semanticResults = await rerank(c.query, semanticResults);
     results.set(`${c.query}::lex`, await buildContextPack({
       opts: { query: c.query },
       roots,

@@ -137,6 +137,78 @@ function sameIndexPath(a, b) {
   return norm(a && a.path) === norm(b);
 }
 
+// ---------------------------------------------------------------------------
+// Filename ranking helpers
+//
+// The mention dropdown, IDE quick-open and the search panel's "name" rows all
+// share this. Tiers stay substring-first (exact > startsWith > name > path) so
+// literal matches keep winning; additive bonuses (word/camelCase boundaries,
+// path segments, recency) break ties within a tier, and a low fuzzy-subsequence
+// tier catches abbreviations like "ctx" -> "context" without outranking any
+// literal match.
+// ---------------------------------------------------------------------------
+
+// Split a string into lowercase word tokens at separators and camelCase /
+// acronym / digit boundaries: "contextPack" -> ["context","pack"],
+// "getURL2" -> ["get","url","2"].
+function wordTokens(s) {
+  const out = [];
+  for (const part of String(s == null ? '' : s).split(/[^A-Za-z0-9]+/)) {
+    if (!part) continue;
+    const m = part.match(/[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z0-9]+|[A-Z]+|[0-9]+/g);
+    if (m) for (const t of m) out.push(t.toLowerCase());
+    else out.push(part.toLowerCase());
+  }
+  return out;
+}
+
+// True when `needle` appears in `haystack` as an ordered subsequence.
+function isSubsequence(needle, haystack) {
+  if (!needle || !haystack || needle.length > haystack.length) return false;
+  let i = 0;
+  for (let j = 0; j < haystack.length && i < needle.length; j++) {
+    if (haystack[j] === needle[i]) i++;
+  }
+  return i === needle.length;
+}
+
+// 0..60: reward queries whose tokens are word prefixes, or whose letters form
+// the initialism of successive words ("cp" -> context Pack).
+function boundaryBonus(query, base) {
+  const qTokens = wordTokens(query);
+  if (qTokens.length === 0) return 0;
+  const fileTokens = wordTokens(base);
+  if (fileTokens.length === 0) return 0;
+
+  let hit = 0;
+  for (const qt of qTokens) {
+    if (fileTokens.some((ft) => ft.startsWith(qt))) hit++;
+  }
+  const coverage = hit / qTokens.length;
+
+  const letters = String(query).toLowerCase().replace(/[^a-z0-9]/g, '');
+  let initialism = false;
+  if (letters.length >= 2 && letters.length <= fileTokens.length) {
+    initialism = true;
+    for (let i = 0; i < letters.length; i++) {
+      if (!fileTokens[i] || fileTokens[i][0] !== letters[i]) { initialism = false; break; }
+    }
+  }
+  return Math.max(Math.round(coverage * 60), initialism ? 50 : 0);
+}
+
+// 0..30: prefer a whole path segment match over a prefix, over a substring.
+function segmentBonus(q, relLower) {
+  let best = 0;
+  for (const seg of relLower.split('/')) {
+    if (!seg) continue;
+    if (seg === q) return 30;
+    if (seg.startsWith(q)) best = Math.max(best, 20);
+    else if (seg.includes(q)) best = Math.max(best, 10);
+  }
+  return best;
+}
+
 class FileIndexer extends EventEmitter{
   constructor() {
     super();
@@ -224,7 +296,7 @@ class FileIndexer extends EventEmitter{
     this._notifyUpdate();
   }
 
-  async _walkDir(dir, root, onFile, layers = [], collected = null) {
+  async _walkDir(dir, root, onFile, layers = [], collected = null, onDir = null) {
     // Load this directory's own ignore rules first so they apply to its entries.
     const own = readIgnoreMatchers(dir);
     let active = layers;
@@ -247,7 +319,10 @@ class FileIndexer extends EventEmitter{
       if (layeredIgnored(active, fullPath, isDir)) continue;
 
       if (isDir) {
-        await this._walkDir(fullPath, root, onFile, active, collected);
+        if (onDir) {
+          onDir({ path: fullPath, relPath: path.relative(root, fullPath), root, isDir: true });
+        }
+        await this._walkDir(fullPath, root, onFile, active, collected, onDir);
       } else if (entry.isFile()) {
         try {
           const stat = await fs.promises.stat(fullPath);
@@ -270,14 +345,13 @@ class FileIndexer extends EventEmitter{
   }
 
   // On-demand directory listing for the sources tree. Unlike buildIndex this
-  // includes disabled files (flagged) so the UI can render unchecked rows.
+  // includes disabled files (flagged) and directories (so empty folders render).
   async scanDirectory(root) {
     const out = [];
     const ancestors = loadAncestorIgnoreLayers(root);
     const collected = [];
-    await this._walkDir(root, root, (rec) => {
-      out.push({ ...rec, enabled: !this.isDisabled(rec.path) });
-    }, ancestors.slice(), collected);
+    const emit = (rec) => out.push({ ...rec, enabled: !this.isDisabled(rec.path) });
+    await this._walkDir(root, root, emit, ancestors.slice(), collected, emit);
     this._ignoreLayers.set(root, ancestors.concat(collected));
     out.sort((a, b) => a.relPath.localeCompare(b.relPath));
     return out;
@@ -398,14 +472,19 @@ class FileIndexer extends EventEmitter{
     const scored = [];
 
     for (const f of this.index) {
-      const fileName = path.basename(f.path).toLowerCase();
-      const rel = f.relPath.toLowerCase();
+      const base = path.basename(f.path);
+      const fileName = base.toLowerCase();
+      const rel = String(f.relPath || '').toLowerCase();
       let score = -1;
 
       if (fileName === q) score = 1000;
       else if (fileName.startsWith(q)) score = 800;
       else if (fileName.includes(q)) score = 600;
       else if (rel.includes(q)) score = 400;
+      // Low fuzzy tier for abbreviations ("ctx" -> context). Gated to >= 3
+      // chars so single/double letters don't drag in the whole corpus.
+      else if (q.length >= 3 && isSubsequence(q, fileName)) score = 220;
+      else if (q.length >= 3 && isSubsequence(q, rel)) score = 180;
 
       if (score > 0) {
         // Recently modified as a tiebreaker: 50 points for files changed in the
@@ -416,7 +495,10 @@ class FileIndexer extends EventEmitter{
         const recencyBonus = ageHoursFloor >= 720
           ? 0
           : Math.max(0, Math.min(50, 50 * (1 - ageHoursFloor / 720)));
-        scored.push({ file: f, score: score + recencyBonus });
+        // Bonuses stay under the 200-point tier gap so they only break ties.
+        const boundary = boundaryBonus(query, base);
+        const segment = segmentBonus(q, rel);
+        scored.push({ file: f, score: score + boundary + segment + recencyBonus });
       }
     }
 

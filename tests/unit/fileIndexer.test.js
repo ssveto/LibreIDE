@@ -169,3 +169,54 @@ describe('FileIndexer: indexing and search', () => {
     expect(idx.search('', 1)).toHaveLength(1);
   });
 });
+
+describe('FileIndexer: filename ranking', () => {
+  it('finds abbreviations by subsequence without outranking literal matches', async () => {
+    makeWs();
+    write('contextPack.js');
+    write('cacheParser.js');
+    const idx = await build();
+
+    // "cpk" is an ordered subsequence of "contextPack" (c…p…k) but not of
+    // "cacheParser.js" (no k after p).
+    const hits = idx.search('cpk').map((f) => f.relPath);
+    expect(hits).toContain('contextPack.js');
+    expect(hits).not.toContain('cacheParser.js');
+  });
+
+  it('does not fuzzy-match queries shorter than three characters', async () => {
+    makeWs();
+    write('contextPack.js');
+    const idx = await build();
+    expect(idx.search('cp')).toEqual([]);
+  });
+
+  it('rewards word-boundary matches within the same substring tier', async () => {
+    makeWs();
+    write('webpack.js');
+    write('contextPack.js');
+    const idx = await build();
+
+    // Both are name-substring matches for "pack"; "contextPack" additionally
+    // starts a word with the query, so it ranks first.
+    const hits = idx.search('pack').map((f) => f.relPath);
+    expect(hits[0]).toBe('contextPack.js');
+  });
+
+  it('weights a whole path segment match above a mere substring', async () => {
+    makeWs();
+    write('src/ui/renderer.js');
+    write('src/myrendererhelpers.js');
+    const idx = await build();
+
+    const hits = idx.search('renderer').map((f) => f.relPath);
+    expect(hits[0]).toBe('src/ui/renderer.js');
+  });
+
+  it('still returns no matches for an absent query', async () => {
+    makeWs();
+    write('alpha.js');
+    const idx = await build();
+    expect(idx.search('zzzzz')).toEqual([]);
+  });
+});

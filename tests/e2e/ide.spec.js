@@ -95,6 +95,51 @@ test.describe('files & editor (IDE view)', () => {
     expect(fs.readFileSync(path.join(ctx.workspace, 'alpha.js'), 'utf8')).toContain('ide-save');
   });
 
+  test('right-click creates a new file on disk and opens it as a tab', async () => {
+    ctx = await launchApp();
+    await openIdeWithSource();
+    await ctx.window.locator('#ideTree .source-row-source').first().click({ button: 'right' });
+
+    const menu = ctx.window.locator('.tree-context-menu');
+    await expect(menu).toBeVisible();
+
+    await menu.locator('.tree-context-item', { hasText: 'New file' }).click();
+    await ctx.window.fill('.tree-prompt-input', 'created.js');
+    await ctx.window.click('.tree-prompt-ok');
+
+    await expect(menu).toBeHidden();
+    expect(fs.readFileSync(path.join(ctx.workspace, 'created.js'), 'utf8')).toBe('');
+    await expect(ctx.window.locator('#ideTree .source-row-file', { hasText: 'created.js' })).toBeVisible();
+    await expect(ctx.window.locator('#ideFileName')).toHaveText('created.js');
+  });
+
+  test('right-click creates a new folder in the tree', async () => {
+    ctx = await launchApp();
+    await openIdeWithSource();
+    await ctx.window.locator('#ideTree .source-row-source').first().click({ button: 'right' });
+
+    const menu = ctx.window.locator('.tree-context-menu');
+    await menu.locator('.tree-context-item', { hasText: 'New folder' }).click();
+    await ctx.window.fill('.tree-prompt-input', 'newdir');
+    await ctx.window.click('.tree-prompt-ok');
+
+    expect(fs.statSync(path.join(ctx.workspace, 'newdir')).isDirectory()).toBe(true);
+    await expect(ctx.window.locator('#ideTree .source-row-dir', { hasText: 'newdir' })).toBeVisible();
+  });
+
+  test('refuses to create a file that already exists', async () => {
+    ctx = await launchApp();
+    await openIdeWithSource();
+    await ctx.window.locator('#ideTree .source-row-source').first().click({ button: 'right' });
+
+    ctx.window.on('dialog', (dialog) => dialog.dismiss());
+    await ctx.window.locator('.tree-context-menu .tree-context-item', { hasText: 'New file' }).click();
+    await ctx.window.fill('.tree-prompt-input', 'alpha.js');
+    await ctx.window.click('.tree-prompt-ok');
+
+    expect(fs.readFileSync(path.join(ctx.workspace, 'alpha.js'), 'utf8')).toContain('needle');
+  });
+
   test('opens multiple files as tabs and switches between them', async () => {
     ctx = await launchApp();
     await openIdeWithSource();

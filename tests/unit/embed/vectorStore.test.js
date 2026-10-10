@@ -108,6 +108,23 @@ describe('VectorStore', () => {
     }
   });
 
+  it('persists chunk text so the reranker has content after a restart', async () => {
+    const { store, embedder } = await seededStore();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vec-text-'));
+    const file = path.join(dir, 'index.bin');
+    try {
+      expect(store.save(file)).toBe(3);
+      const loaded = VectorStore.load(file, { expectedModelId: embedder.id });
+      expect(loaded).not.toBeNull();
+      const [q] = await embedder.embed(['authentication token']);
+      const [top] = loaded.search(q, 1);
+      expect(top.id).toBe('a.js::c0');
+      expect(top.text).toContain('alpha');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('returns null for a missing or corrupt file', () => {
     expect(VectorStore.load('/nope/does-not-exist.bin')).toBeNull();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vec-bad-'));

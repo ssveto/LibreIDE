@@ -182,18 +182,18 @@ describe('IPC: semantic model management', () => {
 });
 
 describe('IPC: semantic rerank alpha', () => {
-  it('defaults to 0.5 and persists a valid change', async () => {
+  it('defaults to 1 (off) and persists a valid change', async () => {
     await boot();
-    expect(await app.invoke('get-semantic-rerank-alpha')).toBe(0.5);
+    expect(await app.invoke('get-semantic-rerank-alpha')).toBe(1);
     expect(await app.invoke('set-semantic-rerank-alpha', 0.3)).toBe(0.3);
     expect(app.readSettings().semanticRerankAlpha).toBe(0.3);
   });
 
   it('clamps out-of-range input back to the default', async () => {
     await boot();
-    expect(await app.invoke('set-semantic-rerank-alpha', 5)).toBe(0.5);
-    expect(await app.invoke('set-semantic-rerank-alpha', 'nope')).toBe(0.5);
-    expect(await app.invoke('set-semantic-rerank-alpha', -1)).toBe(0.5);
+    expect(await app.invoke('set-semantic-rerank-alpha', 5)).toBe(1);
+    expect(await app.invoke('set-semantic-rerank-alpha', 'nope')).toBe(1);
+    expect(await app.invoke('set-semantic-rerank-alpha', -1)).toBe(1);
   });
 
   it('produces a pack when reranking is applied to a semantic query', async () => {
@@ -206,5 +206,52 @@ describe('IPC: semantic rerank alpha', () => {
     const pack = await app.invoke('build-context-pack', { query: 'refresh auth token' });
     expect(pack.ok).toBe(true);
     expect(pack.semantic).toMatchObject({ used: true });
+  });
+});
+
+describe('IPC: search-contents semantic fusion', () => {
+  it('fuses semantic candidates into the panel results when enabled', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+    await app.invoke('set-semantic-enabled', true);
+
+    const res = await app.invoke('search-contents', { query: 'refresh auth token' });
+    expect(res.ok).toBe(true);
+    expect(res.semantic).toMatchObject({ used: true });
+    expect(res.semantic.semanticCandidates).toBeGreaterThan(0);
+    expect(res.results.length).toBeGreaterThan(0);
+    expect(res.results.some((r) => r.origin === 'semantic')).toBe(true);
+  });
+
+  it('honours an explicit per-request opt-in while the toggle is off', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+    expect(await app.invoke('get-semantic-enabled')).toBe(false);
+
+    const res = await app.invoke('search-contents', { query: 'refresh auth token', semantic: true });
+    expect(res.semantic).toMatchObject({ used: true });
+  });
+
+  it('stays lexical-only when semantic is disabled', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('rebuild-semantic-index', {});
+
+    const res = await app.invoke('search-contents', { query: 'renewAuth' });
+    expect(res.semantic).toBeUndefined();
+    expect(res.results.some((r) => r.relPath === 'auth.js')).toBe(true);
+  });
+
+  it('degrades to lexical results when semantic is on but no index exists', async () => {
+    await boot();
+    await waitForIndex(app);
+    await app.invoke('set-semantic-enabled', true);
+
+    const res = await app.invoke('search-contents', { query: 'renewAuth' });
+    expect(res.ok).toBe(true);
+    expect(res.results.some((r) => r.relPath === 'auth.js')).toBe(true);
+    expect(res.semantic).toMatchObject({ used: false });
   });
 });

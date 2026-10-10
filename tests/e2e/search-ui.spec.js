@@ -56,6 +56,25 @@ test.describe('content search UI', () => {
     await ctx.window.click('#searchRunBtn');
     await expect(ctx.window.locator('#searchResults .result-empty')).toContainText('No matches');
   });
+
+  test('the semantic toggle fuses meaning-based retrieval into results', async () => {
+    ctx = await launchApp();
+    await seed();
+
+    // Enable semantic search via the pack overlay (stub embedder in tests).
+    await ctx.window.click('#packBtn');
+    await ctx.window.click('#semanticEnableBtn');
+    await expect(ctx.window.locator('#semanticBanner')).toBeHidden({ timeout: 20000 });
+    await ctx.window.click('#closePackOverlayBtn');
+
+    await ctx.window.click('#searchBtn');
+    await ctx.window.check('#optSemantic');
+    await ctx.window.fill('#searchInput', 'needle');
+    await ctx.window.click('#searchRunBtn');
+
+    await expect(ctx.window.locator('#searchResults')).toContainText('alpha.js', { timeout: 15000 });
+    await expect(ctx.window.locator('#searchStatus')).toContainText(/semantic/);
+  });
 });
 
 test.describe('search files (content + filename)', () => {
@@ -93,6 +112,26 @@ test.describe('search files (content + filename)', () => {
 
     // …and the content hit inside app.js is still shown.
     await expect(ctx.window.locator('#searchResults')).toContainText('app.js');
+  });
+
+  test('a fuzzy filename query surfaces the file', async () => {
+    ws = fs.mkdtempSync(path.join(os.tmpdir(), 'libreide-search-fuzzy-'));
+    fs.writeFileSync(path.join(ws, 'contextPack.js'), 'export const x = 1;\n');
+    fs.writeFileSync(path.join(ws, 'search.js'), 'export const y = 2;\n');
+
+    ctx = await launchApp({ workspace: ws });
+    await ctx.setOpenDialog([ws]);
+    await ctx.window.evaluate(() => window.api.addSource());
+    await ctx.waitForIndex(2);
+
+    await ctx.window.click('#searchBtn');
+    // "cpk" is a subsequence abbreviation of "contextPack", not of "search.js".
+    await ctx.window.fill('#searchInput', 'cpk');
+    await ctx.window.click('#searchRunBtn');
+
+    const nameHit = ctx.window.locator('#searchResults .result-file-match').first();
+    await expect(nameHit).toBeVisible({ timeout: 15000 });
+    await expect(nameHit).toContainText('contextPack.js');
   });
 
   test('a per-hit button opens the editor at that line and scrolls to it', async () => {
